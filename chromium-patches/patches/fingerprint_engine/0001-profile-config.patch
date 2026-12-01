@@ -1,0 +1,22 @@
+diff --git a/vanta/fingerprint_engine/profile_config.h b/vanta/fingerprint_engine/profile_config.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/fingerprint_engine/profile_config.h
+@@ -0,0 +1,17 @@
++#ifndef VANTA_FINGERPRINT_ENGINE_PROFILE_CONFIG_H_
++#define VANTA_FINGERPRINT_ENGINE_PROFILE_CONFIG_H_
++
++#include <cstdint>
++#include <string>
++
++namespace vanta {
++
++// A versioned configuration snapshot supplied by the authenticated host.
++struct ProfileConfig {
++  std::string profile_id;
++  std::uint32_t schema_version;
++  std::string fingerprint_json;
++};
++
++}  // namespace vanta
++#endif  // VANTA_FINGERPRINT_ENGINE_PROFILE_CONFIG_H_

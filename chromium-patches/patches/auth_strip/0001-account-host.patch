@@ -1,0 +1,21 @@
+diff --git a/vanta/auth_strip/account_host.h b/vanta/auth_strip/account_host.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/auth_strip/account_host.h
+@@ -0,0 +1,16 @@
++#ifndef VANTA_AUTH_STRIP_ACCOUNT_HOST_H_
++#define VANTA_AUTH_STRIP_ACCOUNT_HOST_H_
++
++namespace vanta {
++
++enum class AccountAction { kLogin, kOpenAccount, kLogout, kSyncNow };
++
++// Implemented in the Browser process; the UI never owns the refresh token.
++class AccountHost {
++ public:
++  virtual ~AccountHost() = default;
++  virtual void RequestAccountAction(AccountAction action) = 0;
++};
++
++}  // namespace vanta
++#endif  // VANTA_AUTH_STRIP_ACCOUNT_HOST_H_

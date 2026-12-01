@@ -1,0 +1,2130 @@
+---
+openapi: 3.1.1
+info:
+  title: Vanta 自建云端 API
+  version: 1.0.0
+  description: >-
+    PRD V1.1 §4、ADD V1.2 §§4–8。所有 /api/v1 请求使用 TLS 1.3。用户身份取自 JWT sub，资源按账号归属查询。认证与运行时响应使用 Cache-Control: no-store。WebSocket
+    帧见 GET /ws 的 x-websocket。
+servers:
+- url: https://localhost:8443/api/v1
+  description: 本地 TLS 开发入口
+security:
+- accessToken: []
+paths:
+  "/auth/otp":
+    post:
+      operationId: requestOtp
+      summary: 发送一次性验证码
+      description: 通过邮箱或手机号发送。返回统一应答，防止枚举账号。验证码绑定用途并限次消费。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OtpRequest"
+      responses:
+        '202':
+          description: 发送一次性验证码
+        '400':
+          "$ref": "#/components/responses/E400"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+  "/auth/register":
+    post:
+      operationId: register
+      summary: 校验验证码并创建账号
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Register"
+      responses:
+        '201':
+          description: 校验验证码并创建账号
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Id"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+  "/auth/login":
+    post:
+      operationId: login
+      summary: 使用密码或邮箱/手机验证码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Login"
+            examples:
+              password:
+                value:
+                  method: password
+                  account: reader@example.test
+                  password: example-only
+                  device:
+                    device_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+                    platform: macos
+              otp:
+                value:
+                  method: otp
+                  target: reader@example.test
+                  code: '123456'
+                  device:
+                    device_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+                    platform: macos
+      responses:
+        '200':
+          description: 使用密码或邮箱/手机验证码登录
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TokenPair"
+              example:
+                user_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+                session_id: 775d48a7-28a8-4b3c-b0bb-6982d66acb46
+                token_type: Bearer
+                access_token: example.jwt.only
+                refresh_token: example-opaque-only
+                expires_in: 7200
+                refresh_expires_in: 2592000
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '403':
+          "$ref": "#/components/responses/E403"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+  "/auth/refresh":
+    post:
+      operationId: refresh
+      summary: 轮换设备会话令牌
+      description: 在会话行锁下保存旧摘要、替换当前摘要。已消费的旧令牌重放触发整条设备链吊销。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Refresh"
+      responses:
+        '200':
+          description: 轮换设备会话令牌
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TokenPair"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+  "/auth/logout":
+    post:
+      operationId: logout
+      summary: 吊销当前 JWT sid 对应的会话
+      description: 幂等产生吊销效果。客户端收到已吊销的 401 也完成本地退出。清除本地书签是宿主选项。
+      responses:
+        '204':
+          description: 吊销当前 JWT sid 对应的会话
+        '401':
+          "$ref": "#/components/responses/E401"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/profiles":
+    get:
+      operationId: listProfiles
+      summary: 列出账号下的环境
+      responses:
+        '200':
+          description: 列出账号下的环境
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/Profile"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    post:
+      operationId: createProfile
+      summary: 创建环境
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ProfileWrite"
+            example:
+              name: 工作环境
+              fingerprint_json:
+                schema_version: 1
+              bookmark_sync_mode: account_shared
+              proxy:
+      responses:
+        '201':
+          description: 创建环境
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Profile"
+              example:
+                id: 83c69dc7-8821-4359-b30c-b859ca765b44
+                name: 工作环境
+                fingerprint_json:
+                  schema_version: 1
+                bookmark_sync_mode: account_shared
+                has_proxy: false
+                updated_at: '2026-12-01T08:00:00Z'
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/profiles/{id}":
+    get:
+      operationId: getProfile
+      summary: 读取环境配置摘要
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 读取环境配置摘要
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Profile"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    put:
+      operationId: updateProfile
+      summary: 完整替换环境配置
+      description: proxy=null 清除代理。用户提交完整新配置，代理密码仅在受保护通道内接收。
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ProfileWrite"
+      responses:
+        '200':
+          description: 完整替换环境配置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Profile"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    delete:
+      operationId: deleteProfile
+      summary: 删除环境及专属分配和书签空间
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: 删除环境及专属分配和书签空间
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/profiles/{id}/runtime":
+    get:
+      operationId: getRuntimeProfile
+      summary: 获取启动用配置和解密代理
+      description: '仅原生受信客户端按账号授权读取。TLS 1.3，Cache-Control: no-store。守护进程通过受保护 IPC 下发，禁止写入命令行或日志。'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 获取启动用配置和解密代理
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Runtime"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/bookmarks/sync":
+    get:
+      operationId: pullBookmarks
+      summary: 拉取一致性全量快照或增量后像
+      description: 单次一致快照内读取水位及全部节点。非零游标超过水位返回 409，低于归档下界返回 410。
+      parameters:
+      - name: scope_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+          default: 00000000-0000-0000-0000-000000000000
+        description: 缺省为账号共享空间。环境空间必须属于当前账号。
+      - name: since_version
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+        description: 0 为全量。正值返回 (since_version, sync_version] 的最终后像，包括墓碑。
+      responses:
+        '200':
+          description: 拉取一致性全量快照或增量后像
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Pull"
+              examples:
+                delta:
+                  value:
+                    scope_id: 00000000-0000-0000-0000-000000000000
+                    mode: delta
+                    sync_version: 12
+                    nodes: []
+                full:
+                  value:
+                    scope_id: 00000000-0000-0000-0000-000000000000
+                    mode: full
+                    sync_version: 1
+                    nodes:
+                    - node_uuid: 775d48a7-28a8-4b3c-b0bb-6982d66acb46
+                      parent_uuid:
+                      root_kind: bookmark_bar
+                      node_type: folder
+                      title: 书签栏
+                      url:
+                      rank_key: F000000000000000
+                      created_at: '2026-12-01T10:00:00Z'
+                      updated_at: '2026-12-01T10:00:00Z'
+                      is_deleted: false
+                      version: 1
+                    - node_uuid: e1f28c3a-e07a-48d7-926b-f952c53b32bb
+                      parent_uuid:
+                      root_kind: other
+                      node_type: folder
+                      title: 其他书签
+                      url:
+                      rank_key: V000000000000000
+                      created_at: '2026-12-01T10:00:00Z'
+                      updated_at: '2026-12-01T10:00:00Z'
+                      is_deleted: false
+                      version: 1
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '410':
+          "$ref": "#/components/responses/E410"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    post:
+      operationId: pushBookmarks
+      summary: 以有序原子批次提交本地变更
+      description: 锁住作用域行，先查幂等回执，再检查 base_version。首次成功后提交节点、版本、历史和 ACK，提交后发布轻量通知。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Push"
+            example:
+              scope_id: 00000000-0000-0000-0000-000000000000
+              batch_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+              base_version: 11
+              ops:
+              - op: update
+                node_uuid: 775d48a7-28a8-4b3c-b0bb-6982d66acb46
+                title: 工作台
+                url: https://example.test/
+      responses:
+        '200':
+          description: 以有序原子批次提交本地变更
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PushAck"
+              example:
+                batch_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+                new_version: 12
+                applied_count: 1
+                conflicts_resolved: 0
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '410':
+          "$ref": "#/components/responses/E410"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/bookmarks/history":
+    get:
+      operationId: listBookmarkHistory
+      summary: 列出最近 30 天可恢复的版本
+      parameters:
+      - name: scope_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+          default: 00000000-0000-0000-0000-000000000000
+        description: 缺省为账号共享空间。环境空间必须属于当前账号。
+      responses:
+        '200':
+          description: 列出最近 30 天可恢复的版本
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/Checkpoint"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/bookmarks/restore":
+    post:
+      operationId: restoreBookmark
+      summary: 以新版本恢复历史节点或子树
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Restore"
+      responses:
+        '200':
+          description: 以新版本恢复历史节点或子树
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PushAck"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '410':
+          "$ref": "#/components/responses/E410"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/extensions/packages":
+    post:
+      operationId: uploadPackage
+      summary: 上传并校验签名 CRX 到账号私有包库
+      description: 解析签名公钥、manifest 与版本，计算 SHA-256。按账号和摘要存 S3/OSS。同版本异摘要拒绝覆盖。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+      responses:
+        '201':
+          description: 上传并校验签名 CRX 到账号私有包库
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Package"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    get:
+      operationId: listPackages
+      summary: 列出本账号已经上传或收藏的私有包及版本
+      responses:
+        '200':
+          description: 列出本账号已经上传或收藏的私有包及版本
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/Package"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/extensions/favorites":
+    post:
+      operationId: favoriteExtension
+      summary: 按商店扩展 ID 收藏到账号包库
+      description: 从已配置的商店来源获取并验证已签名包，返回的版本可用于分配。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                crx_id:
+                  type: string
+                  pattern: "^[a-p]{32}$"
+              required:
+              - crx_id
+      responses:
+        '201':
+          description: 按商店扩展 ID 收藏到账号包库
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Package"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/extensions":
+    get:
+      operationId: listExtensions
+      summary: 查询插件分配及短期下载链接
+      parameters:
+      - name: profile_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 省略时列出全部分配。指定时返回全局与环境覆盖后的启用集合。
+      responses:
+        '200':
+          description: 查询插件分配及短期下载链接
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/Extension"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    post:
+      operationId: assignExtension
+      summary: 配置全局或指定环境分配
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Assignment"
+            example:
+              crx_id: abcdefghijklmnopabcdefghijklmnop
+              version: '1.0'
+              scope: global
+              target_profile_id:
+              enabled: true
+              auto_update: false
+      responses:
+        '201':
+          description: 配置全局或指定环境分配
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Extension"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/extensions/{id}":
+    put:
+      operationId: updateExtension
+      summary: 更新固定版本、启用状态或自动更新策略
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Assignment"
+      responses:
+        '200':
+          description: 更新固定版本、启用状态或自动更新策略
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Extension"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    delete:
+      operationId: unassignExtension
+      summary: 移除插件分配
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: 移除插件分配
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/extensions/{id}/download":
+    get:
+      operationId: getDownload
+      summary: 签发短期私有包下载地址
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 签发短期私有包下载地址
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Download"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/ws":
+    get:
+      operationId: subscribe
+      summary: 升级经认证的 WebSocket 连接
+      description: 原生 SDK 通过 WSS 在升级请求中设置 Bearer JWT，连接绑定账号、设备和 sid。
+      responses:
+        '101':
+          description: 升级经认证的 WebSocket 连接
+          headers:
+            Upgrade:
+              schema:
+                const: websocket
+            Connection:
+              schema:
+                const: Upgrade
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '403':
+          "$ref": "#/components/responses/E403"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+      x-websocket:
+        transport: wss
+        direction: server-to-client
+        message:
+          oneOf:
+          - "$ref": "#/components/schemas/BookmarkChanged"
+          - "$ref": "#/components/schemas/SessionRevoked"
+        examples:
+        - event: bookmark_changed
+          scope_id: 00000000-0000-0000-0000-000000000000
+          version: 128
+        - event: session_revoked
+          session_id: 97673fbc-9a65-47dc-bf92-5f36482ca206
+        heartbeat: 服务端每 25 秒发协议 Ping，10 秒内接收 Pong。客户端仅发控制帧。
+        delivery: 提交后按账号和作用域广播，排除发起设备。同机由 SDK 分发。允许重复或遗漏。每次重连补拉，待同步前台客户端周期比对水位。
+        close_codes:
+          '1000': 正常退出或进入后台
+          '1008': JWT 到期或会话撤销，刷新或重新登录
+          '1013': 背压或服务不可用，指数退避并补拉
+  "/bookmarks/rebalance":
+    post:
+      operationId: rebalanceSiblings
+      summary: 等距重排同父节点的存活子项
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Rebalance"
+      responses:
+        '200':
+          description: 重排完成并返回提交版本
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PushAck"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '409':
+          "$ref": "#/components/responses/E409"
+        '410':
+          "$ref": "#/components/responses/E410"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+  "/profile-templates":
+    get:
+      operationId: listTemplates
+      summary: 列出当前账号保存的环境模板
+      responses:
+        '200':
+          description: 列出当前账号保存的环境模板
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/ProfileTemplate"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+    post:
+      operationId: saveTemplate
+      summary: 保存账号私有环境模板
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SaveTemplate"
+      responses:
+        '201':
+          description: 保存账号私有环境模板
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ProfileTemplate"
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+        '409':
+          "$ref": "#/components/responses/E409"
+  "/profiles/generate":
+    post:
+      operationId: generateProfileConfig
+      summary: 从设备模板生成可编辑的版本化环境配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GenerateConfig"
+      responses:
+        '400':
+          "$ref": "#/components/responses/E400"
+        '401':
+          "$ref": "#/components/responses/E401"
+        '404':
+          "$ref": "#/components/responses/E404"
+        '429':
+          "$ref": "#/components/responses/E429"
+        '501':
+          "$ref": "#/components/responses/E501"
+        '503':
+          "$ref": "#/components/responses/E503"
+        '200':
+          description: 从设备模板生成可编辑的版本化环境配置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Fingerprint"
+        '500':
+          "$ref": "#/components/responses/E500"
+        '403':
+          "$ref": "#/components/responses/E403"
+      description: 内置设备模板按平台选择。可指定当前账号保存的模板。生成后返回编辑预览，创建环境时持久化。
+components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT (EdDSA)
+  responses:
+    E400:
+      description: 输入格式或字段不合法
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: invalid_argument
+                message: 输入格式或字段不合法
+    E401:
+      description: 会话无效或刷新链被吊销
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: unauthorized
+                message: 会话无效或刷新链被吊销
+            revoked:
+              value:
+                code: refresh_token_revoked
+                message: 设备会话已吊销
+    E403:
+      description: 账号停用或权限不足
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: forbidden
+                message: 账号停用或权限不足
+    E404:
+      description: 资源不存在或不属于当前账号
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: not_found
+                message: 资源不存在或不属于当前账号
+    E409:
+      description: 基线、批次或树结构冲突
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: version_conflict
+                message: 基线、批次或树结构冲突
+            stale:
+              value:
+                code: version_conflict
+                message: 请拉取后重试
+                latest_version: 18
+            key:
+              value:
+                code: batch_id_reused
+                message: 批次键已绑定其他请求
+            tree:
+              value:
+                code: invalid_tree
+                message: 父节点不可用或移动形成环
+            duplicate:
+              value:
+                code: already_exists
+                message: 该资源或版本已存在
+    E410:
+      description: 游标或恢复点超出保留窗口
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: snapshot_required
+                message: 游标或恢复点超出保留窗口
+    E429:
+      description: 频率受限，按 Retry-After 再试
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: rate_limited
+                message: 频率受限，按 Retry-After 再试
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+    E501:
+      description: 骨架尚未接入对应业务服务
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: not_implemented
+                message: 骨架尚未接入对应业务服务
+    E503:
+      description: 依赖暂时不可用
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          examples:
+            default:
+              value:
+                code: unavailable
+                message: 依赖暂时不可用
+    E500:
+      description: 内部错误，仅返回脱敏提示
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/Error"
+          example:
+            code: internal
+            message: 服务暂时无法完成请求
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          enum:
+          - invalid_argument
+          - unauthorized
+          - refresh_token_revoked
+          - forbidden
+          - not_found
+          - version_conflict
+          - batch_id_reused
+          - invalid_tree
+          - snapshot_required
+          - rate_limited
+          - unavailable
+          - not_implemented
+          - internal
+          - already_exists
+        message:
+          type: string
+        latest_version:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - code
+      - message
+    Device:
+      type: object
+      additionalProperties: false
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        platform:
+          type: string
+          enum:
+          - windows
+          - macos
+          - android
+          - ios
+      required:
+      - device_id
+      - platform
+    PasswordLogin:
+      type: object
+      additionalProperties: false
+      properties:
+        method:
+          const: password
+        account:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          format: password
+          minLength: 1
+        device:
+          "$ref": "#/components/schemas/Device"
+      required:
+      - method
+      - account
+      - password
+      - device
+    OtpLogin:
+      type: object
+      additionalProperties: false
+      properties:
+        method:
+          const: otp
+        target:
+          type: string
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+        device:
+          "$ref": "#/components/schemas/Device"
+      required:
+      - method
+      - target
+      - code
+      - device
+    Login:
+      oneOf:
+      - "$ref": "#/components/schemas/PasswordLogin"
+      - "$ref": "#/components/schemas/OtpLogin"
+      discriminator:
+        propertyName: method
+        mapping:
+          password: "#/components/schemas/PasswordLogin"
+          otp: "#/components/schemas/OtpLogin"
+    Register:
+      type: object
+      additionalProperties: false
+      properties:
+        target:
+          type: string
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+        password:
+          type: string
+          format: password
+          minLength: 12
+      required:
+      - target
+      - code
+    OtpRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        target:
+          type: string
+          minLength: 1
+        purpose:
+          type: string
+          enum:
+          - login
+          - register
+      required:
+      - target
+      - purpose
+    TokenPair:
+      type: object
+      additionalProperties: false
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        token_type:
+          const: Bearer
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in:
+          const: 7200
+        refresh_expires_in:
+          const: 2592000
+      required:
+      - user_id
+      - session_id
+      - token_type
+      - access_token
+      - refresh_token
+      - expires_in
+      - refresh_expires_in
+    Refresh:
+      type: object
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+      required:
+      - refresh_token
+    Id:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+      required:
+      - id
+    SyncMode:
+      type: string
+      enum:
+      - account_shared
+      - profile_isolated
+    Proxy:
+      type: object
+      additionalProperties: false
+      properties:
+        scheme:
+          type: string
+          enum:
+          - http
+          - https
+          - socks5
+        host:
+          type: string
+          minLength: 1
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+      required:
+      - scheme
+      - host
+      - port
+    Fingerprint:
+      type: object
+      required:
+      - schema_version
+      properties:
+        schema_version:
+          const: 1
+        template_id:
+          type: string
+          format: uuid
+        profile_seed:
+          type: string
+        user_agent:
+          type: string
+        languages:
+          type: array
+          items:
+            type: string
+        timezone:
+          type: string
+        screen:
+          type: object
+          additionalProperties: false
+          properties:
+            width:
+              type: integer
+              format: int64
+              minimum: 1
+            height:
+              type: integer
+              format: int64
+              minimum: 1
+            device_pixel_ratio:
+              type: number
+              exclusiveMinimum: 0
+            available_width:
+              type: integer
+              minimum: 1
+            available_height:
+              type: integer
+              minimum: 1
+          required:
+          - width
+          - height
+          - device_pixel_ratio
+        platform:
+          enum:
+          - windows
+          - macos
+          - android
+        client_hints:
+          type: object
+          properties:
+            platform:
+              type: string
+            platform_version:
+              type: string
+            architecture:
+              type: string
+            mobile:
+              type: boolean
+            brands:
+              type: array
+              items:
+                type: object
+                properties:
+                  brand:
+                    type: string
+                  version:
+                    type: string
+                additionalProperties: false
+                required:
+                - brand
+                - version
+          additionalProperties: false
+        graphics:
+          type: object
+          properties:
+            canvas_template:
+              type: string
+            webgl_vendor:
+              type: string
+            webgl_renderer:
+              type: string
+            webgpu_template:
+              type: string
+          additionalProperties: false
+        audio_template:
+          type: string
+        hardware:
+          type: object
+          properties:
+            logical_cores:
+              type: integer
+              minimum: 1
+            device_memory_gib:
+              type: number
+              exclusiveMinimum: 0
+            max_touch_points:
+              type: integer
+              minimum: 0
+          additionalProperties: false
+        font_families:
+          type: array
+          items:
+            type: string
+        location:
+          type: object
+          properties:
+            latitude:
+              type: number
+              minimum: -90
+              maximum: 90
+            longitude:
+              type: number
+              minimum: -180
+              maximum: 180
+          additionalProperties: false
+          required:
+          - latitude
+          - longitude
+        locale_source:
+          enum:
+          - template
+          - proxy_region
+          - manual
+        webrtc_policy:
+          enum:
+          - default
+          - proxy_only
+          - disabled
+        media_devices:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                enum:
+                - audioinput
+                - audiooutput
+                - videoinput
+              device_id:
+                type: string
+            additionalProperties: false
+            required:
+            - kind
+            - device_id
+      additionalProperties: true
+      description: 版本化内核配置。维度扩展随模板版本演进，服务端按注册的模板 schema 校验。
+    ProfileWrite:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        fingerprint_json:
+          "$ref": "#/components/schemas/Fingerprint"
+        bookmark_sync_mode:
+          "$ref": "#/components/schemas/SyncMode"
+        proxy:
+          oneOf:
+          - "$ref": "#/components/schemas/Proxy"
+          - type: 'null'
+      required:
+      - name
+      - fingerprint_json
+      - bookmark_sync_mode
+      - proxy
+    Profile:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        fingerprint_json:
+          "$ref": "#/components/schemas/Fingerprint"
+        bookmark_sync_mode:
+          "$ref": "#/components/schemas/SyncMode"
+        has_proxy:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - fingerprint_json
+      - bookmark_sync_mode
+      - has_proxy
+      - updated_at
+    Runtime:
+      type: object
+      additionalProperties: false
+      properties:
+        profile:
+          "$ref": "#/components/schemas/Profile"
+        proxy:
+          oneOf:
+          - "$ref": "#/components/schemas/Proxy"
+          - type: 'null'
+      required:
+      - profile
+      - proxy
+    NodeKind:
+      type: string
+      enum:
+      - folder
+      - url
+    NodeDraft:
+      type: object
+      additionalProperties: false
+      properties:
+        node_uuid:
+          type: string
+          format: uuid
+        parent_uuid:
+          type: string
+          format: uuid
+        node_type:
+          "$ref": "#/components/schemas/NodeKind"
+        title:
+          type: string
+          maxLength: 4096
+        url:
+          oneOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+        rank_key:
+          type: string
+          pattern: "^(?!0{16}$|z{16}$)[0-9A-Za-z]{16}$"
+      required:
+      - node_uuid
+      - parent_uuid
+      - node_type
+      - title
+      - url
+      - rank_key
+      allOf:
+      - if:
+          properties:
+            node_type:
+              const: folder
+        then:
+          properties:
+            url:
+              type: 'null'
+        else:
+          properties:
+            url:
+              type: string
+              minLength: 1
+    Node:
+      type: object
+      additionalProperties: false
+      properties:
+        node_uuid:
+          type: string
+          format: uuid
+        parent_uuid:
+          oneOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        root_kind:
+          oneOf:
+          - type: string
+            enum:
+            - bookmark_bar
+            - other
+          - type: 'null'
+        node_type:
+          "$ref": "#/components/schemas/NodeKind"
+        title:
+          type: string
+        url:
+          oneOf:
+          - type: string
+          - type: 'null'
+        rank_key:
+          type: string
+          pattern: "^(?!0{16}$|z{16}$)[0-9A-Za-z]{16}$"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        is_deleted:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - node_uuid
+      - parent_uuid
+      - root_kind
+      - node_type
+      - title
+      - url
+      - rank_key
+      - created_at
+      - updated_at
+      - is_deleted
+      - version
+      allOf:
+      - if:
+          properties:
+            node_type:
+              const: folder
+        then:
+          properties:
+            url:
+              type: 'null'
+        else:
+          properties:
+            url:
+              type: string
+              minLength: 1
+    CreateOp:
+      type: object
+      additionalProperties: false
+      properties:
+        op:
+          const: create
+        node:
+          "$ref": "#/components/schemas/NodeDraft"
+      required:
+      - op
+      - node
+    UpdateOp:
+      type: object
+      additionalProperties: false
+      properties:
+        op:
+          const: update
+        node_uuid:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 4096
+        url:
+          oneOf:
+          - type: string
+          - type: 'null'
+      required:
+      - op
+      - node_uuid
+      - title
+      - url
+    MoveOp:
+      type: object
+      additionalProperties: false
+      properties:
+        op:
+          const: move
+        node_uuid:
+          type: string
+          format: uuid
+        new_parent_uuid:
+          type: string
+          format: uuid
+        new_rank_key:
+          type: string
+          pattern: "^(?!0{16}$|z{16}$)[0-9A-Za-z]{16}$"
+      required:
+      - op
+      - node_uuid
+      - new_parent_uuid
+      - new_rank_key
+    DeleteOp:
+      type: object
+      additionalProperties: false
+      properties:
+        op:
+          const: delete
+        node_uuid:
+          type: string
+          format: uuid
+      required:
+      - op
+      - node_uuid
+    Patch:
+      oneOf:
+      - "$ref": "#/components/schemas/CreateOp"
+      - "$ref": "#/components/schemas/UpdateOp"
+      - "$ref": "#/components/schemas/MoveOp"
+      - "$ref": "#/components/schemas/DeleteOp"
+      discriminator:
+        propertyName: op
+        mapping:
+          create: "#/components/schemas/CreateOp"
+          update: "#/components/schemas/UpdateOp"
+          move: "#/components/schemas/MoveOp"
+          delete: "#/components/schemas/DeleteOp"
+    Push:
+      type: object
+      additionalProperties: false
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+        base_version:
+          type: integer
+          format: int64
+          minimum: 0
+        ops:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Patch"
+          minItems: 1
+          maxItems: 256
+      required:
+      - scope_id
+      - batch_id
+      - base_version
+      - ops
+    PushAck:
+      type: object
+      additionalProperties: false
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        new_version:
+          type: integer
+          format: int64
+          minimum: 0
+        applied_count:
+          type: integer
+          format: int64
+          minimum: 0
+        conflicts_resolved:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - batch_id
+      - new_version
+      - applied_count
+      - conflicts_resolved
+    Pull:
+      type: object
+      additionalProperties: false
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum:
+          - full
+          - delta
+        sync_version:
+          type: integer
+          format: int64
+          minimum: 0
+        nodes:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Node"
+      required:
+      - scope_id
+      - mode
+      - sync_version
+      - nodes
+    Restore:
+      type: object
+      additionalProperties: false
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        node_uuid:
+          type: string
+          format: uuid
+        source_version:
+          type: integer
+          format: int64
+          minimum: 1
+        base_version:
+          type: integer
+          format: int64
+          minimum: 0
+        batch_id:
+          type: string
+          format: uuid
+      required:
+      - scope_id
+      - node_uuid
+      - source_version
+      - base_version
+      - batch_id
+    Checkpoint:
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        recorded_at:
+          type: string
+          format: date-time
+      required:
+      - version
+      - recorded_at
+    Package:
+      type: object
+      additionalProperties: false
+      properties:
+        crx_id:
+          type: string
+          pattern: "^[a-p]{32}$"
+        version:
+          type: string
+          pattern: "^[0-9]+(\\.[0-9]+){0,3}$"
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+      - crx_id
+      - version
+      - sha256
+    Assignment:
+      type: object
+      additionalProperties: false
+      properties:
+        crx_id:
+          type: string
+          pattern: "^[a-p]{32}$"
+        version:
+          type: string
+        scope:
+          type: string
+          enum:
+          - global
+          - profile
+        target_profile_id:
+          oneOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        enabled:
+          type: boolean
+        auto_update:
+          type: boolean
+      required:
+      - crx_id
+      - version
+      - scope
+      - target_profile_id
+      - enabled
+      - auto_update
+      allOf:
+      - if:
+          properties:
+            scope:
+              const: profile
+        then:
+          properties:
+            target_profile_id:
+              type: string
+              format: uuid
+        else:
+          properties:
+            target_profile_id:
+              type: 'null'
+    Download:
+      type: object
+      additionalProperties: false
+      properties:
+        download_url:
+          type: string
+          format: uri
+          pattern: "^https://"
+        expires_at:
+          type: string
+          format: date-time
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+      - download_url
+      - expires_at
+      - sha256
+    Extension:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        assignment:
+          "$ref": "#/components/schemas/Assignment"
+        download:
+          "$ref": "#/components/schemas/Download"
+      required:
+      - id
+      - assignment
+      - download
+    BookmarkChanged:
+      type: object
+      additionalProperties: false
+      properties:
+        event:
+          const: bookmark_changed
+        scope_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - event
+      - scope_id
+      - version
+    SessionRevoked:
+      type: object
+      additionalProperties: false
+      properties:
+        event:
+          const: session_revoked
+        session_id:
+          type: string
+          format: uuid
+      required:
+      - event
+      - session_id
+    Rebalance:
+      type: object
+      additionalProperties: false
+      properties:
+        scope_id:
+          type: string
+          format: uuid
+        base_version:
+          type: integer
+          format: int64
+          minimum: 0
+        batch_id:
+          type: string
+          format: uuid
+        parent_uuid:
+          type: string
+          format: uuid
+      required:
+      - scope_id
+      - base_version
+      - batch_id
+      - parent_uuid
+    SaveTemplate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        fingerprint_json:
+          "$ref": "#/components/schemas/Fingerprint"
+      required:
+      - name
+      - fingerprint_json
+    ProfileTemplate:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        fingerprint_json:
+          "$ref": "#/components/schemas/Fingerprint"
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - fingerprint_json
+      - created_at
+    GenerateConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        platform:
+          enum:
+          - windows
+          - macos
+          - android
+        template_id:
+          type: string
+          format: uuid
+      required:
+      - platform

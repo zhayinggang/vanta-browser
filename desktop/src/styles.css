@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f3f5f2; --surface: #fff; --ink: #162824; --muted: #4c605b;
+  --border: #c3cec9; --accent: #176653; --accent-ink: #fff;
+  --side: #153b32; --side-ink: #e5f0eb; --active: #31594f;
+  --alert: #fff0e9; --error: #7b341c; --focus: #12735e; --wash: #e5ece6;
+  font: 100%/1.55 "Inter", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--canvas); color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --canvas: #17221e; --surface: #202e28; --ink: #ecf3ef; --muted: #b4c6be; --border: #56675e;
+    --accent: #8bd4b7; --accent-ink: #142c20; --alert: #402c25; --error: #ffc7ac; --focus: #9ce1c6; --wash: #31443b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input { font: inherit; }
+button { cursor: pointer; color: inherit; min-height: 44px; padding: .55rem 1rem; border: 0; border-radius: .4rem; }
+button:disabled { cursor: default; opacity: .58; }
+button:enabled:hover { filter: brightness(.93); }
+button:enabled:active { filter: brightness(.84); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.shell { display: grid; min-height: 100vh; grid-template-columns: minmax(10rem, 13.5rem) minmax(0, 1fr); }
+aside { background: var(--side); color: var(--side-ink); padding: 2rem 1rem; }
+.brand { color: #fff; font-size: 1.85rem; font-weight: 650; letter-spacing: -.07em; margin: 0 .7rem 2.5rem; }
+nav { display: grid; gap: .5rem; }
+nav button { color: inherit; text-align: left; background: transparent; }
+nav button[aria-current] { background: var(--active); color: #fff; font-weight: 650; }
+aside :focus-visible { outline-color: #a8e4cb; }
+main { width: 100%; max-width: 64rem; padding: clamp(1.25rem, 4vw, 3.5rem); }
+header { margin-bottom: 1.5rem; padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+h1,h2,p { margin-top: 0; }
+h1 { font-size: 1.85rem; letter-spacing: -.045em; line-height: 1.2; margin-bottom: 0; }
+h2 { font-size: 1.22rem; letter-spacing: -.02em; margin-bottom: .5rem; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: .65rem; padding: clamp(1rem, 3vw, 2rem); margin-bottom: 1rem; }
+.login { max-width: 32rem; }
+.method { display: flex; margin: 1.5rem 0; border-bottom: 1px solid var(--border); gap: .4rem; }
+.method button { background: transparent; border-radius: 0; color: var(--muted); }
+.method button[aria-pressed=true] { border-bottom: 3px solid var(--accent); font-weight: 650; color: var(--ink); }
+form { display: grid; gap: .5rem; }
+form label:not(:first-child) { margin-top: .6rem; }
+input:not([type=checkbox]) { width: 100%; min-height: 44px; color: var(--ink); background: var(--surface); border: 1px solid var(--muted); border-radius: .4rem; padding: .45rem .7rem; }
+.primary { background: var(--accent); color: var(--accent-ink); font-weight: 650; }
+form .primary { margin-top: 1rem; }
+.secondary { color: var(--ink); background: var(--wash); }
+.muted, small, .count { color: var(--muted); }
+.count { margin-left: .3rem; font-size: 1rem; font-weight: 500; }
+.error { background: var(--alert); border-radius: .4rem; color: var(--error); padding: .5rem 1rem; margin-bottom: 1rem; }
+.link { background: transparent; text-decoration: underline; }
+.section-header, .sync-panel, .profiles li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.profiles { list-style: none; padding: 0; margin: 1rem 0 0; }
+.profiles li { padding: 1rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.sync-line { margin: .5rem 0 0; }
+.dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 100%; background: var(--muted); margin-right: .5rem; }
+.dot.synced { background: var(--accent); }
+.dot.failed { background: var(--error); }
+.dot.syncing { background: transparent; border: 2px solid var(--muted); border-right-color: transparent; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dot.syncing { animation: none; } }
+.check { display: flex; align-items: center; min-height: 44px; gap: .6rem; margin-bottom: .8rem; }
+@media (max-width: 650px) {
+  .shell { display: block; }
+  aside { display: flex; justify-content: space-between; gap: .5rem; align-items: center; padding: .65rem 1rem; }
+  .brand { margin: 0; }
+  nav { display: flex; }
+  main { padding: 1rem; }
+}

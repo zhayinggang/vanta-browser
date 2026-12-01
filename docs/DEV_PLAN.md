@@ -1,0 +1,295 @@
+# Vanta 开发计划
+
+基线为 PRD V1.1 和 ADD V1.2。按文中顺序选择首个前置任务全部完成的任务。`[ ]` 未开始，`[/]` 进行中，`[x]` 已有验收记录。命令从仓库根执行。未来任务应同时创建其列出的测试、脚本与工程入口，在对应平台运行。验收以断言和实测结果为准。
+
+PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 T-105–108、201–204、403，M4 对应 T-110–111、405–407，M5/M6 对应 Phase 5/6。团队角色/分享、端到端加密 Cookie/密码库、开放 API 是 PRD 的后续演进项，初始化阶段保留边界。
+
+## Phase 0 · Monorepo 骨架与工程基建
+
+- [x] **T-001 固化五份开发设计**
+  - 前置依赖　无
+  - 涉及文件　`docs/design/database-schema.sql`、`docs/design/api-spec.yaml`、`docs/design/bookmark-sync-protocol.md`、`docs/design/rust-core-sdk.md`、`docs/design/chromium-patch-guide.md`
+  - 验收标准　SQL 覆盖六个核心实体与幂等/历史，3.1 契约覆盖 HTTP 和推送，三个边界设计覆盖四端。
+  - 自动验证　`openapi-spec-validator docs/design/api-spec.yaml`
+
+- [x] **T-002 搭建 Go 模块、TLS 入口与数据库基线**
+  - 前置依赖　T-001
+  - 涉及文件　`server/cmd/api/main.go`、`server/internal/router/router.go`、`server/migrations/0001_init.sql`、`server/docker-compose.yml`
+  - 验收标准　Gin 挂载全部契约路由，未接线接口返回结构化错误，测试覆盖鉴权边界。Compose 可解析，迁移字段与基线一致。
+  - 自动验证　`cd server && go vet ./... && go test ./... && docker compose config --quiet`
+
+- [x] **T-003 导出五组 SDK 接口与本地队列骨架**
+  - 前置依赖　T-001
+  - 涉及文件　`core-sdk/Cargo.toml`、`core-sdk/crates/core-sync/src/modules.rs`、`core-sdk/crates/core-sync/src/store.rs`、`core-sdk/include/vanta_core.h`
+  - 验收标准　UniFFI 元数据和 C 动态库可构建，SQLite 重开后仍按作用域读取原有操作。C 调用方可计算排序键。
+  - 自动验证　`cd core-sdk && cargo check --workspace --all-targets --locked && cargo test --locked && sh scripts/test-ffi.sh`
+
+- [x] **T-004 搭建可运行桌面外壳与受限 IPC 客户端**
+  - 前置依赖　T-001
+  - 涉及文件　`desktop/package.json`、`desktop/electron/main.ts`、`desktop/src/App.tsx`、`desktop/src/ipc.ts`
+  - 验收标准　登录、环境列表、状态及错误路径可渲染。preload 暴露固定操作，主进程和渲染进程均通过类型检查。
+  - 自动验证　`cd desktop && pnpm typecheck && pnpm build && pnpm test`
+
+- [x] **T-005 建立三层补丁与移动端绑定边界**
+  - 前置依赖　T-001
+  - 涉及文件　`chromium-patches/scripts/apply.py`、`chromium-patches/scripts/sync.py`、`chromium-patches/gn/windows/args.gn`、`chromium-patches/gn/macos/args.gn`、`chromium-patches/gn/android/args.gn`、`mobile/android/README.md`、`mobile/ios/README.md`
+  - 验收标准　三平台参数可识别。临时仓库按序预检及应用真实补丁，编译 C++ 契约。两端有绑定接入说明和宿主接口。
+  - 自动验证　`python3 -m unittest discover -s chromium-patches/tests -v`
+
+- [x] **T-006 统一验证入口与交接记录**
+  - 前置依赖　T-002、T-003、T-004、T-005
+  - 涉及文件　`Makefile`、`README.md`、`AGENTS.md`、`docs/PROGRESS.md`
+  - 验收标准　从根目录可复现基础校验，交接记录区分本次验证和平台联调。
+  - 自动验证　`make check`
+
+## Phase 1 · Go 自建后端服务
+
+- [ ] **T-101 接入 PostgreSQL 用户仓储及注册**
+  - 前置依赖　T-002
+  - 涉及文件　`server/internal/auth/repo/postgres.go`、`server/internal/auth/service/register.go`、`server/internal/auth/handler/handler.go`
+  - 验收标准　事务创建唯一邮箱/手机号账号，Argon2id 密码哈希，验证码通过可注入的一次性验证器。重复注册不产生半成品。
+  - 自动验证　`make test-db && cd server && go test ./internal/auth/...`
+
+- [ ] **T-102 接入邮箱/短信验证码与登录签发**
+  - 前置依赖　T-101
+  - 涉及文件　`server/internal/auth/service/login.go`、`server/internal/auth/repo/otp.go`、`server/internal/auth/handler/handler.go`
+  - 验收标准　验证码按目标和用途限流、原子消费。两种登录均签发 EdDSA 2h JWT 与 30d 不透明令牌，仅保存 SHA-256。留 OAuth2/企业 SSO provider 接口。
+  - 自动验证　`cd server && go test ./internal/auth/...`
+
+- [ ] **T-103 轮换、吊销与网关鉴权**
+  - 前置依赖　T-102
+  - 涉及文件　`server/internal/auth/service/rotate.go`、`server/internal/router/auth.go`、`server/internal/auth/repo/sessions.go`
+  - 验收标准　并发刷新仅首次成功，旧令牌重放吊销设备链。登出、改密/管理踢出立即拒绝旧 JWT。网关校验签名、iss/aud、过期与 Redis 吊销索引。
+  - 自动验证　`cd server && go test -race ./internal/auth/... ./internal/router/...`
+
+- [ ] **T-104 实现环境 CRUD、配置与代理信封加密**
+  - 前置依赖　T-103
+  - 涉及文件　`server/internal/profile/repo/postgres.go`、`server/internal/profile/service/profiles.go`
+  - 验收标准　跨账号读写不可达。版本化模板支持随机生成、逐维编辑、保存和云端同步。KMS+AES-256-GCM 包裹代理，明文仅在授权 runtime 响应出现。
+  - 自动验证　`cd server && go test ./internal/profile/...`
+
+- [ ] **T-105 快照、作用域和增量读取**
+  - 前置依赖　T-103、T-104
+  - 涉及文件　`server/internal/bookmark/repo/pull.go`、`server/internal/bookmark/service/pull.go`
+  - 验收标准　双根各自唯一，默认账号/独立环境隔离。并发写入中，全量和增量的内容与返回水位一致。
+  - 自动验证　`cd server && go test -race ./internal/bookmark/...`
+
+- [ ] **T-106 提交原子变更与幂等回执**
+  - 前置依赖　T-105
+  - 涉及文件　`server/internal/bookmark/repo/push.go`、`server/internal/bookmark/service/merge.go`
+  - 验收标准　行锁、基线校验、批次摘要、环检测和级联墓碑同事务。丢 ACK 重传只应用一次，并发编辑/移动按服务端接收顺序收敛。
+  - 自动验证　`cd server && go test -race ./internal/bookmark/...`
+
+- [ ] **T-107 分数键重排、保留与人工恢复**
+  - 前置依赖　T-106
+  - 涉及文件　`server/internal/bookmark/service/history.go`、`server/internal/bookmark/repo/archive.go`
+  - 验收标准　等键/耗尽重排，30 天快照支持恢复子树，90 天墓碑归档后旧游标返回 410，仍保留可恢复的窗口基线。
+  - 自动验证　`cd server && go test ./internal/bookmark/...`
+
+- [ ] **T-108 接入 Redis 广播与 WSS 网关**
+  - 前置依赖　T-103、T-106
+  - 涉及文件　`server/internal/realtime/hub.go`、`server/internal/realtime/gateway.go`、`server/internal/realtime/redis.go`
+  - 验收标准　事务提交后通知其他授权设备。验证升级、心跳、慢消费者、撤销、掉线补拉及丢通知补偿。
+  - 自动验证　`cd server && go test -race ./internal/realtime/...`
+
+- [ ] **T-109 自建插件中心的包分发**
+  - 前置依赖　T-103、T-104
+  - 涉及文件　`server/internal/extension/service/packages.go`、`server/internal/extension/repo/objects.go`
+  - 验收标准　S3/OSS 私有包校验签名、版本和摘要。环境覆盖全局分配，预签名下载有期限，自动升级由用户决定。
+  - 自动验证　`cd server && go test ./internal/extension/...`
+
+- [ ] **T-110 恢复演练**
+  - 前置依赖　T-107、T-108、T-109
+  - 涉及文件　`server/ops/restore_test.sh`
+  - 验收标准　从每日全备和 WAL 执行 PITR，核对水位、节点、会话和回执一致性。
+  - 自动验证　`bash server/ops/restore_test.sh`
+
+- [ ] **T-111 接入脱敏指标和网关弹性验证**
+  - 前置依赖　T-108
+  - 涉及文件　`server/internal/observability/metrics.go`、`server/ops/gateway_failover.sh`
+  - 验收标准　记录同步延迟 P95、冲突率、离线补传率。Redis 中断与多副本重启后补拉收敛，日志无 URL/凭据。
+  - 自动验证　`bash server/ops/gateway_failover.sh && cd server && go test ./internal/observability/...`
+
+## Phase 2 · 跨端 Rust Core Sync SDK
+
+- [ ] **T-201 扩展 SQLite 本地投影与批次事务**
+  - 前置依赖　T-003、T-106
+  - 涉及文件　`core-sdk/crates/core-sync/src/store.rs`、`core-sdk/crates/core-sync/tests/outbox.rs`
+  - 验收标准　WAL 读池与串行写入，500ms 原始操作落盘后封包，冻结/确认批次与游标独立，崩溃重开复现相同请求。
+  - 自动验证　`cd core-sdk && cargo test --test outbox`
+
+- [ ] **T-202 实现认证与安全库适配**
+  - 前置依赖　T-003、T-103
+  - 涉及文件　`core-sdk/crates/core-sync/src/auth.rs`、`core-sdk/crates/core-sync/tests/auth.rs`
+  - 验收标准　并发续期单飞，发现吊销通知宿主并清除安全库。离线退出与待吊销会话恢复有测试。
+  - 自动验证　`cd core-sdk && cargo test --test auth`
+
+- [ ] **T-203 接入书签合并状态机**
+  - 前置依赖　T-201、T-202、T-107
+  - 涉及文件　`core-sdk/crates/core-sync/src/sync.rs`、`core-sdk/crates/core-sync/tests/convergence.rs`
+  - 验收标准　覆盖首次合并/覆盖、重复 ACK、409 重放、410 换基、父删除后恢复及同键重排。两设备最终树及水位相等。
+  - 自动验证　`cd core-sdk && cargo test --test convergence`
+
+- [ ] **T-204 前后台、推送补偿及回调关闭**
+  - 前置依赖　T-203、T-108
+  - 涉及文件　`core-sdk/crates/core-sync/src/lifecycle.rs`、`core-sdk/crates/core-sync/tests/lifecycle.rs`
+  - 验收标准　前台补拉/后台断连，异步 I/O 不阻塞 UI，关闭后无悬空回调或跨账号投递。
+  - 自动验证　`cd core-sdk && cargo test --test lifecycle`
+
+- [ ] **T-205 实现环境及扩展缓存**
+  - 前置依赖　T-202、T-104、T-109
+  - 涉及文件　`core-sdk/crates/core-sync/src/profile.rs`、`core-sdk/crates/core-sync/src/extensions.rs`、`core-sdk/crates/core-sync/tests/cache.rs`
+  - 验收标准　校验私有 CRX，去重并原子切换版本。敏感环境配置仅进入授权宿主。
+  - 自动验证　`cd core-sdk && cargo test --test cache`
+
+- [ ] **T-206 完成桌面 C ABI 与所有权验证**
+  - 前置依赖　T-204、T-205
+  - 涉及文件　`core-sdk/include/vanta_core.h`、`core-sdk/crates/core-sync/src/ffi.rs`、`core-sdk/tests/ffi_smoke.c`
+  - 验收标准　Windows/macOS 真实 C 调用覆盖打开、提交、回调与关闭，校验错误、取消、生命周期及内存所有权。
+  - 自动验证　`make test-sdk`
+
+- [ ] **T-207 打包移动绑定和目标库**
+  - 前置依赖　T-204、T-205
+  - 涉及文件　`core-sdk/scripts/bindings.sh`、`core-sdk/scripts/package-mobile.sh`
+  - 验收标准　用生成的 Kotlin/Swift 驱动真实调用。发布 arm64-v8a .so 及包含设备和模拟器切片的 XCFramework。
+  - 自动验证　`make bindings && sh core-sdk/scripts/package-mobile.sh --verify`
+
+## Phase 3 · 桌面管理端
+
+- [ ] **T-301 接入 Local Daemon 与系统凭据库**
+  - 前置依赖　T-004、T-206
+  - 涉及文件　`desktop/daemon/src/main.rs`、`desktop/daemon/src/credentials.rs`、`desktop/electron/daemon.ts`
+  - 验收标准　Windows 当前 SID 管道、macOS 私有 socket 校验对端。真实登录、OTP、续期、吊销、退出清理均经 SDK。
+  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml && make test-desktop`
+
+- [ ] **T-302 实现独立进程与目录调度**
+  - 前置依赖　T-301、T-104
+  - 涉及文件　`desktop/daemon/src/profiles.rs`、`desktop/daemon/tests/launch.rs`
+  - 验收标准　每个环境唯一 user-data-dir、进程树和代理。敏感配置走私有 IPC，启动失败清理句柄，冷启动 ≤3 秒。
+  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml --test launch`
+
+- [ ] **T-303 实现环境编辑与启动交互**
+  - 前置依赖　T-301、T-302
+  - 涉及文件　`desktop/src/pages/Profiles.tsx`、`desktop/src/pages/ProfileEditor.tsx`、`desktop/tests/profiles.spec.ts`
+  - 验收标准　环境 CRUD、模板生成和编辑、代理设置、启动结果与失败恢复均在真实 IPC 下可操作。
+  - 自动验证　`make test-desktop && cd desktop && pnpm exec playwright test tests/profiles.spec.ts`
+
+- [ ] **T-304 接入实时书签状态与首次合并选择**
+  - 前置依赖　T-301、T-204
+  - 涉及文件　`desktop/src/App.tsx`、`desktop/src/components/SyncStatus.tsx`、`desktop/tests/bookmark-status.spec.ts`
+  - 验收标准　首次合并/覆盖、立即同步、最近成功时间、异常重试和退出清理与持久队列状态一致。
+  - 自动验证　`cd desktop && pnpm exec playwright test tests/bookmark-status.spec.ts`
+
+- [ ] **T-305 实现管理端插件库**
+  - 前置依赖　T-301、T-205
+  - 涉及文件　`desktop/src/pages/Extensions.tsx`、`desktop/tests/extensions.spec.ts`
+  - 验收标准　用户可上传或收藏插件，选择账号或环境分配，并控制启用与升级。授权失败有可见结果。
+  - 自动验证　`cd desktop && pnpm exec playwright test tests/extensions.spec.ts`
+
+## Phase 4 · 桌面 Chromium Patch 队列
+
+- [ ] **T-401 固定稳定内核与自建登录接线**
+  - 前置依赖　T-005、T-301
+  - 涉及文件　`chromium-patches/upstream-revision`、`chromium-patches/patches/auth_strip/series`、`chromium-patches/tests/desktop_build.py`
+  - 验收标准　Windows 与 macOS 的 x64/arm64 编译。头像、首次引导、设置和 chrome://account 接入自建登录，Google 浏览器级自动探测已剥离。
+  - 自动验证　`python3 chromium-patches/tests/desktop_build.py --suite account`
+
+- [ ] **T-402 接入按环境的内核配置**
+  - 前置依赖　T-401、T-302
+  - 涉及文件　`chromium-patches/patches/fingerprint_engine/series`、`chromium-patches/tests/profile_matrix.py`
+  - 验收标准　按 PRD §3.2 和 ADD §3.2 核验全部维度、真实设备模板与移动/桌面一致性，覆盖网络、Worker、媒体和跨环境零共享。
+  - 自动验证　`python3 chromium-patches/tests/profile_matrix.py`
+
+- [ ] **T-403 挂接书签观察者与远程应用**
+  - 前置依赖　T-401、T-203
+  - 涉及文件　`chromium-patches/patches/bookmark_sync/series`、`chromium-patches/tests/bookmark_bridge.py`
+  - 验收标准　两永久根、guard、批量编辑、快捷键、头像四态均真实接通。5,000 节点跨设备在线收敛 ≤2 秒。
+  - 自动验证　`python3 chromium-patches/tests/bookmark_bridge.py --nodes 5000`
+
+- [ ] **T-404 桌面 MV3 安装和回归**
+  - 前置依赖　T-401、T-205
+  - 涉及文件　`chromium-patches/tests/extensions_desktop.py`、`desktop/daemon/src/extensions.rs`
+  - 验收标准　Top 20 插件覆盖商店、CRX、解压目录、DNR、worker、offscreen、开发者模式、权限和更新。扩展数据随环境隔离。
+  - 自动验证　`python3 chromium-patches/tests/extensions_desktop.py --top 20`
+
+- [ ] **T-405 桌面多开压力及诊断回归**
+  - 前置依赖　T-303、T-304、T-305、T-402、T-403、T-404、T-111
+  - 涉及文件　`desktop/tests/soak.py`、`chromium-patches/tests/crashpad.py`
+  - 验收标准　10 窗口 24h 无崩溃/死锁/泄漏，核心流程回归 100%，Crashpad 导出过滤站点 URL 和凭据。
+  - 自动验证　`python3 desktop/tests/soak.py --windows 10 --hours 24 && python3 chromium-patches/tests/crashpad.py`
+
+- [ ] **T-406 双平台签名与公证**
+  - 前置依赖　T-405、T-110
+  - 涉及文件　`chromium-patches/release/sign.py`、`chromium-patches/release/verify.py`
+  - 验收标准　发布机验证 Windows Authenticode 签名与 macOS 签名、公证和 stapling，签名密钥来自发布密钥库。
+  - 自动验证　`python3 chromium-patches/release/verify.py --signed`
+
+- [ ] **T-407 季度升级与差分灰度回退**
+  - 前置依赖　T-406
+  - 涉及文件　`chromium-patches/upstream-revision`、`chromium-patches/release/update_test.py`
+  - 验收标准　候选 Stable 版本可重放 series，完成差分更新和回退，旧用户配置与本地未发操作保留。
+  - 自动验证　`python3 chromium-patches/release/update_test.py --roundtrip`
+
+## Phase 5 · Android 移动端
+
+- [ ] **T-501 构建 ARM64 APK 与原生控制层**
+  - 前置依赖　T-207、T-401、T-402
+  - 涉及文件　`mobile/android/app/build.gradle.kts`、`mobile/android/app/src/main/java/io/vanta/browser/CoreHost.kt`、`chromium-patches/gn/android/args.gn`
+  - 验收标准　Android 10+ 真机构建，复用三层队列。Kotlin/JNI 调 SDK，Keystore 存密文、单窗口按环境切换独立目录与代理。
+  - 自动验证　`cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`
+
+- [ ] **T-502 开启 MV3 与移动安装授权**
+  - 前置依赖　T-501、T-404
+  - 涉及文件　`chromium-patches/gn/android/args.gn`、`mobile/android/app/src/main/cpp/extension_system.cc`、`mobile/android/app/src/main/java/io/vanta/browser/ExtensionPrompt.kt`、`mobile/android/tests/extensions.py`
+  - 验收标准　GN 启用桌面 Android 扩展核心，挂载每环境 Registry/Prefs。CRX、商店/私库、离线 ZIP 管理及原生权限确认可用。
+  - 自动验证　`python3 mobile/android/tests/extensions.py --suite install`
+
+- [ ] **T-503 适配 TabModel、Popup 与内存预算**
+  - 前置依赖　T-502
+  - 涉及文件　`mobile/android/app/src/main/cpp/extension_bridge.cc`、`mobile/android/app/src/main/java/io/vanta/browser/PopupHost.kt`、`mobile/android/tests/extensions.py`
+  - 验收标准　tabs/windows/API 事件关联正确 Profile。BottomSheet/独立 Tab 弹窗，onTrimMemory 回收后能恢复，常用 MV3 业务集通过。
+  - 自动验证　`python3 mobile/android/tests/extensions.py --suite tabs-popup`
+
+- [ ] **T-504 移动书签栏与前后台补偿**
+  - 前置依赖　T-501、T-403、T-503
+  - 涉及文件　`mobile/android/tests/bookmarks.py`、`mobile/android/app/src/main/java/io/vanta/browser/BookmarkBar.kt`
+  - 验收标准　快捷书签条与管理面板映射两永久根。切前台补拉，Android 与桌面双向同步 ≤2 秒。
+  - 自动验证　`python3 mobile/android/tests/bookmarks.py`
+
+- [ ] **T-505 Android 签名和升级验证**
+  - 前置依赖　T-504
+  - 涉及文件　`mobile/android/app/build.gradle.kts`、`mobile/android/tests/upgrade.py`
+  - 验收标准　Linux 发布构建生成签名 APK/AAB。升级保留环境、Keystore 凭据和未提交书签。
+  - 自动验证　`cd mobile/android && ./gradlew assembleRelease bundleRelease && python3 tests/upgrade.py`
+
+## Phase 6 · iOS 移动端
+
+- [ ] **T-601 接入 XCFramework、自建登录和 Keychain**
+  - 前置依赖　T-207、T-504
+  - 涉及文件　`mobile/ios/Vanta/CoreHost.swift`、`mobile/ios/Vanta.xcodeproj/project.pbxproj`、`mobile/ios/VantaTests/BindingTests.swift`
+  - 验收标准　iOS 16+ 真机/模拟器架构绑定均可用，Keychain 和前后台回调覆盖会话恢复与吊销。
+  - 自动验证　`cd mobile/ios && xcodebuild test -scheme Vanta -destination 'platform=iOS Simulator,name=iPhone 16'`
+
+- [ ] **T-602 实现独立 WebKit 容器和环境代理**
+  - 前置依赖　T-601
+  - 涉及文件　`mobile/ios/Vanta/WebContainer.swift`、`mobile/ios/VantaTests/IsolationTests.swift`
+  - 验收标准　iOS 17+ 命名持久 data store 和代理配置，iOS 16 明示临时隔离与可用性。切换环境不串 Cookie。
+  - 自动验证　`cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/IsolationTests -destination 'platform=iOS Simulator,name=iPhone 16'`
+
+- [ ] **T-603 iOS 本地书签双向联调**
+  - 前置依赖　T-602、T-403
+  - 涉及文件　`mobile/ios/Vanta/Bookmarks.swift`、`mobile/ios/VantaTests/BookmarkTests.swift`
+  - 验收标准　两根书签映射、断网编辑、同账号并发与恢复均同桌面/Android 收敛。
+  - 自动验证　`cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/BookmarkTests -destination 'platform=iOS Simulator,name=iPhone 16'`
+
+- [ ] **T-604 预留可选云端串流适配器**
+  - 前置依赖　T-602
+  - 涉及文件　`mobile/ios/Vanta/CloudStream.swift`、`mobile/ios/VantaTests/CloudStreamTests.swift`
+  - 验收标准　显式能力开关控制远程 Chromium/WebRTC 会话。默认轻享模式独立可用，扩展与深度能力位于远端。
+  - 自动验证　`cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/CloudStreamTests -destination 'platform=iOS Simulator,name=iPhone 16'`
+
+- [ ] **T-605 验证 iOS 发行构建**
+  - 前置依赖　T-603
+  - 涉及文件　`mobile/ios/release/verify.sh`、`mobile/ios/Vanta.xcodeproj/project.pbxproj`
+  - 验收标准　验证 Xcode 归档、签名和 TestFlight 分发。本地 WebKit 版本的审核结果单独记录。
+  - 自动验证　`sh mobile/ios/release/verify.sh`

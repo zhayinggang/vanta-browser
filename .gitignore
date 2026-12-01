@@ -1,0 +1,43 @@
+.DS_Store
+.idea/
+.local/
+.agents/
+.aws/
+.codex/
+
+# Local configuration and private keys
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+keystore.properties
+key.properties
+
+# Original product and architecture documents
+/docs/指纹浏览器产品需求文档（PRD).pdf
+/docs/指纹浏览器系统架构设计文档（ADD）.pdf
+
+# Generated files
+__pycache__/
+*.pyc
+core-sdk/target/
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/daemon/target/
+server/bin/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/**/build/
+mobile/android/app/src/main/jniLibs/
+mobile/ios/DerivedData/
+xcuserdata/
+*.xcuserstate

@@ -1,0 +1,7 @@
+target_os = "win"
+target_cpu = "x64"  # Windows ARM64 uses "arm64".
+is_debug = false
+is_component_build = false
+is_chrome_branded = false
+symbol_level = 1
+enable_extensions = true

@@ -1,0 +1,35 @@
+diff --git a/vanta/bookmark_sync/remote_apply_scope.h b/vanta/bookmark_sync/remote_apply_scope.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/bookmark_sync/remote_apply_scope.h
+@@ -0,0 +1,30 @@
++#ifndef VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_
++#define VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_
++
++namespace vanta {
++
++// Own one state per BookmarkModel. Access only on the Browser UI sequence.
++class RemoteApplyState {
++ public:
++  bool is_applying_remote_update() const { return depth_ != 0; }
++
++ private:
++  friend class RemoteApplyScope;
++  unsigned depth_ = 0;
++};
++
++class RemoteApplyScope {
++ public:
++  explicit RemoteApplyScope(RemoteApplyState& state) : state_(state) {
++    ++state_.depth_;
++  }
++  ~RemoteApplyScope() { --state_.depth_; }
++  RemoteApplyScope(const RemoteApplyScope&) = delete;
++  RemoteApplyScope& operator=(const RemoteApplyScope&) = delete;
++
++ private:
++  RemoteApplyState& state_;
++};
++
++}  // namespace vanta
++#endif  // VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_

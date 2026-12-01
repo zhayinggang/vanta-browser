@@ -1,0 +1,29 @@
+name: vanta-browser
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vanta
+      POSTGRES_DB: vanta
+      POSTGRES_PASSWORD: ${VANTA_PG_PASSWORD:?Set VANTA_PG_PASSWORD in your environment or server/.env}
+    ports:
+      - "127.0.0.1:${VANTA_PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vanta -d vanta"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${VANTA_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:
