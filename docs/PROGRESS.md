@@ -719,3 +719,45 @@ T-301 保持 `[/]`。Windows 原生机需复跑当版 Daemon 与 Electron 测试
 Chromium 验收和发布预检可通过 `CHROMIUM_SRC` 指定本地源码树。浏览器和发布产物仍可通过各脚本的命令行参数指定。Playwright 产物、发布凭据和安装包由 Git 忽略，SDK 的签名 CRX 测试样本仍纳入版本控制。
 
 `make check`、`make test-db`、`make bindings`、Daemon 锁定依赖测试、Electron 进程测试和 Playwright 桌面端到端测试均通过。macOS arm64 Chromium 结构预检和 iOS 未签名归档通过。Android 离线缓存缺少依赖，联网补齐后 `./gradlew testDebugUnitTest assembleDebug` 成功，核对已有的 23 项通过结果和调试 APK。续接 T-405 的 24 小时验收，T-501 和 T-605 保留原生验收待办。
+
+## 2026-12-02 · T-206 / T-301 Windows 11 x64 原生验收
+
+### 环境（脱敏）
+
+Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msvc，rustup）；MSVC 14.44.35207 与 Windows SDK 10.0.26100（VS 2022 BuildTools VCTools，winget 安装）；Node v26.14.0（≥24.7，含 `crypto.argon2Sync`）与备用 hermes Node v22；pnpm 11；Go 1.26/1.27 工具链；Docker Desktop 29.6.2（`postgres:16-alpine`、`redis:7-alpine` 预拉取）；Chrome stable；独立 CPython 3.11（uv 安装，非商店版）。cl 编译需从 `vcvars64.bat` 导入 `INCLUDE/LIB/LIBPATH` 等变量并前置 MSVC bin 目录，禁止整段导入 Windows PATH。
+
+### T-206 Windows C ABI（标为 `[x]`）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo check --workspace --all-targets --locked` | 通过（仅 1 条既有 unused_mut 警告）。 |
+| `cargo test --workspace --locked` | 56/56 通过（8 个测试套件）。 |
+| `CC=cl sh core-sdk/scripts/test-ffi.sh` | `cl /std:c11 /W4 /WX` 链接 `vanta_core.dll.lib` 成功，`ffi-smoke-driver` 实跑输出 `C ABI smoke test passed`。 |
+
+修复：`core-sdk/crates/core-sync/tests/auth.rs` 的 `offline_logout_clears_only_its_account_and_reconnect_revokes` 测试端竞态——`erase()` 先持久化 pending 已清的索引再执行阻塞的 DPAPI 删除，Windows 调度放大了窗口；改为 `eventually` 等待凭据文件消失，SDK 顺序保持不变（设计如此）。复跑全绿后 T-206 置 `[x]`。
+
+### T-301 Windows 原生回归（保持 `[/]`）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check` | 通过。 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml` | 单元测试 15/15 与全部集成测试通过，含 DPAPI 凭据往返（`system_store_round_trip`）。 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml --test launch` | 4/4 通过；`helper_reaped` 以 rustc 现场编译的 fixture 进程实证 Job 对象后代回收。 |
+| `cargo build --locked --manifest-path desktop/daemon/Cargo.toml` | 产出 `vanta-daemon.exe`。 |
+| `cd desktop && pnpm install --frozen-lockfile && pnpm typecheck && pnpm build && pnpm test` | 全部通过（协议测试 3/3）。Electron 二进制 GitHub 直连失败，经 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node install.js` 补齐；pnpm 11 默认跳过构建脚本所致。 |
+| `node --test electron/tests/process.test.cjs` | 9/9 通过。 |
+| `node --test --test-concurrency=1 electron/tests/live-browser.cjs electron/tests/live-shell.cjs`（`VANTA_BROWSER_MODE=stock` + 本机 Chrome） | 2/2 通过：两个可见 Chrome profile 走独立代理并被回收；Electron preload/主进程拉起真实 daemon 与浏览器。 |
+| `python3 -u desktop/daemon/tests/cloud_integration.py --daemon desktop/daemon/target/debug/vanta-daemon.exe` | 退出 0，7/7 PASS：密码登录+DPAPI+真实续期、环境/模板/WSS 补拉与双首次导入、CRX 上传与隔离暂存、WSS 重放吊销、OTP 登录与退出清理、离线退出后持久吊销、跨账号 IPC 隔离与日志脱敏。真实 Go API + PostgreSQL 16 + Redis 7。Go 模块经 `GOPROXY=https://goproxy.cn,direct` 拉取。 |
+
+测试端 Windows 适配（均为最小修改，未触碰 `desktop/src/**` 与原型）：
+- `chromium-patches/tests/profile_matrix.py`：`daemon_rpc` 增加命名管道通道，管道名按 ipc.rs 规则取原始 `VANTA_IPC_DIR` 字符串 sha256 前 24 位；Unix 分支行为不变。
+- `desktop/daemon/tests/cloud_integration.py`：`/tmp` 临时根改为平台分支；Keychain 断言改为按 `GetFinalPathNameByHandleW`（与 `Path::canonicalize` 同形）复算 DPAPI 服务域哈希的凭据文件断言；无扩展名 Python 内核在 nt 上经 rustc 现场编译的 stdio 启动器拉起；nt 上 `TemporaryDirectory(ignore_cleanup_errors=True)` 容忍进程退出后句柄延迟释放的清理竞态。
+- `desktop/daemon/tests/fixture/bookmark_kernel.py`：支持 `VANTA_KERNEL_PID` 覆盖（默认仍 `os.getpid()`），使启动器转发 daemon `child.id()` 观察到的 PID，通过 hello 帧校验；跨平台默认行为不变。
+
+诊断记录：startProfile 首次报 `unavailable`（Windows 无法 CreateProcess 无扩展名脚本），加启动器后报 `unauthorized`，经临时 daemon 调试输出定位为 `bootstrap` hello 帧 PID 不匹配（启动器 PID ≠ 子 python PID），以 `VANTA_KERNEL_PID` 转发修复；调试输出与临时钩子均已移除，`git diff desktop/daemon/src` 为空。
+
+### 遗留与下一步
+
+- 跨 SID 拒绝连接的负例需要第二 Windows 账户实跑（当前 SID 正例与 `verify_peer` 路径已由全部 IPC 实测覆盖），T-301 依约定保持 `[/]`；补测后勾选。
+- 商店版（packaged）Python 曾被疑为 Job 回收失败源，实测 `AssignProcessToJobObject` 对商店/独立 CPython 均成功，结论记录备查。
+- 下一个可领取任务：T-401 Chromium 补丁链上游编译（本轮按约定未拉取），或 T-303/T-304/T-305 的前端联调复验。

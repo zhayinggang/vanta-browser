@@ -142,7 +142,7 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 验收标准　校验私有 CRX，去重并原子切换版本。敏感环境配置仅进入授权宿主。
   - 自动验证　`cd core-sdk && cargo test --test cache`
 
-- [/] **T-206 完成桌面 C ABI 与所有权验证**
+- [x] **T-206 完成桌面 C ABI 与所有权验证**
   - 前置依赖　T-204、T-205
   - 涉及文件　`core-sdk/include/vanta_core.h`、`core-sdk/crates/core-sync/src/ffi.rs`、`core-sdk/tests/ffi_smoke.c`
   - 验收标准　Windows/macOS 真实 C 调用覆盖打开、提交、回调与关闭，校验错误、取消、生命周期及内存所有权。
@@ -163,7 +163,7 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 涉及文件　`desktop/daemon/src/{main,ipc,credentials,windows,sdk,catalog,profiles}.rs`、`desktop/daemon/tests/cloud_integration.py`、`desktop/electron/{contracts,protocol,preload,daemon,main}.ts`
   - 验收标准　Windows 当前 SID 管道、macOS 私有 socket 校验对端。真实账号、无感续期、主动吊销和离线退出经 SDK。环境和模板、书签同步及私有扩展通过账号隔离的桌面 IPC。
   - 自动验证　运行 `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check`、`cargo test --locked --manifest-path desktop/daemon/Cargo.toml`、`make test-desktop`、`cd desktop && node --test electron/tests/process.test.cjs`，并从仓库根目录执行 `python3 -u desktop/daemon/tests/cloud_integration.py`。
-  - 当前进展　macOS arm64 的 Go API、Core SDK、Keychain、Daemon 和编译后的 Electron IPC 传输已联调通过。Windows 原生 SID、DPAPI 与云端回归待验，T-301 保持 `[/]`。
+  - 当前进展　macOS arm64 的 Go API、Core SDK、Keychain、Daemon 和编译后的 Electron IPC 传输已联调通过。Windows 11 x64（MSVC）原生复验：Daemon fmt/单测/启动回归、Electron 进程与 stock Chrome 实测、完整云端回归（Named Pipe 当前 SID、DPAPI、Job 回收）全部通过，见 `docs/PROGRESS.md` 2026-12-02。跨 SID 拒绝连接的负例仍需第二 Windows 账户验收，T-301 保持 `[/]`。
 
 - [x] **T-302 实现独立进程与目录调度**
   - 前置依赖　T-301、T-104

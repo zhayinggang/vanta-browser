@@ -10,7 +10,8 @@ def send(frame):
 
 
 generation = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--vanta-launch-id="))
-pid = os.getpid()
+# A Windows stdio launcher forwards the process id the daemon spawned.
+pid = int(os.environ.get("VANTA_KERNEL_PID", os.getpid()))
 send({"hello": generation, "pid": pid})
 runtime = json.loads(sys.stdin.readline())
 ready = {"ready": generation, "pid": pid, "bookmarkBridgeVersion": 1}

@@ -619,7 +619,9 @@ async fn offline_logout_clears_only_its_account_and_reconnect_revokes() {
     client.notify_network_changed(true).unwrap();
     f.peer.logout("access-a0").await.respond(204, Value::Null);
     eventually(|| f.index()["pending"].as_array().unwrap().is_empty()).await;
-    assert!(f.credential(A, SID_A).is_none());
+    // erase() persists the pending-cleared index before the blocking secret
+    // delete completes, so wait for the erasure instead of racing it.
+    eventually(|| f.credential(A, SID_A).is_none()).await;
     f.events(&[active(A, SID_A), Event::SignedOut]);
     client.shutdown().await.unwrap();
     f.peer.idle();

@@ -102,9 +102,62 @@ class CloudBackend(Backend):
         return json.loads(body) if status == 200 else status
 
 
+def build_kernel_launcher(directory, script):
+    # The daemon spawns the browser binary directly; Windows cannot exec an
+    # extension-less Python script, so compile a tiny stdio-forwarding launcher.
+    source = directory / "kernel_launcher.rs"
+    source.write_text(
+        "fn main() {\n"
+        "    let args: Vec<String> = std::env::args().skip(1).collect();\n"
+        "    let own = std::process::id().to_string();\n"
+        "    let status = std::process::Command::new(" + json.dumps(sys.executable) + ")\n"
+        '        .arg("' + str(script).replace("\\", "\\\\") + '")\n'
+        "        .env(\"VANTA_KERNEL_PID\", &own)\n"
+        "        .args(&args).status().unwrap();\n"
+        "    std::process::exit(status.code().unwrap_or(1));\n"
+        "}\n")
+    exe = directory / "kernel-launcher.exe"
+    checked(["rustc", str(source), "-o", str(exe)], "could not build the kernel launcher", timeout=120)
+    return exe
+
+
+def nt_canonical(path):
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel32.CreateFileW(str(path), 0, 7, None, 3, 0x02000000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buffer = ctypes.create_unicode_buffer(4096)
+        length = kernel32.GetFinalPathNameByHandleW(handle, buffer, 4096, 0)
+        if not length or length >= 4096:
+            raise RuntimeError("could not canonicalize the daemon IPC root")
+        return buffer[:length]
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def nt_credential(root, item, operation):
+    scope = hashlib.sha256(nt_canonical(root).encode()).hexdigest()
+    name = hashlib.sha256(f"io.vanta.daemon.{scope}:{item}".encode()).hexdigest()
+    path = Path(root) / "credentials" / name
+    if operation == "find-generic-password":
+        return 0 if path.exists() else 1
+    if operation == "delete-generic-password":
+        try:
+            path.unlink()
+            return 0
+        except FileNotFoundError:
+            return 1
+    raise RuntimeError("unsupported credential operation")
+
+
 def keychain(root, origin, operation, account, session, device):
-    service = "io.vanta.daemon." + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
     item = f"vanta.auth.v1/{origin}/{device}/{account}/{session}"
+    if os.name == "nt":
+        return nt_credential(root, item, operation)
+    service = "io.vanta.daemon." + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
     return subprocess.run(["security", operation, "-s", service, "-a", item],
                           capture_output=True, timeout=10).returncode
 
@@ -131,7 +184,11 @@ def start_device(stack, daemon, backend, root, kernel, log):
 
 def run(daemon, electron_client):
     with ExitStack() as stack:
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vanta-t301-", dir="/tmp")))
+        temp_root = None if os.name == "nt" else "/tmp"
+        # Exited Windows processes release file handles shortly after wait()
+        # returns, so a lingering daemon lock must not fail an otherwise green run.
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix="vanta-t301-", dir=temp_root, ignore_cleanup_errors=(os.name == "nt"))))
         backend = CloudBackend(directory, stack)
         backend.seed(8)
         root = directory / "device"
@@ -139,6 +196,8 @@ def run(daemon, electron_client):
         kernel = directory / "browser"
         shutil.copyfile(HERE / "fixture/bookmark_kernel.py", kernel)
         kernel.chmod(0o700)
+        if os.name == "nt":
+            kernel = build_kernel_launcher(directory, kernel)
         start_device(stack, daemon, backend, root, kernel, log)
         device = (root / "device.id").read_text()
         private_proxy = secrets.token_hex(20)
@@ -176,10 +235,13 @@ require(process.argv[1]).callDaemon(input.root, input.request).then(reply => {
         def erase_keychain():
             for account, session in registered_session(backend, device, latest=False):
                 keychain(root, backend.gateway, "delete-generic-password", account, session, device)
-            service = "io.vanta.daemon." + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
             index = f"vanta.auth.v1/{backend.gateway}/{device}/index"
-            subprocess.run(["security", "delete-generic-password", "-s", service, "-a", index],
-                           capture_output=True, timeout=10)
+            if os.name == "nt":
+                nt_credential(root, index, "delete-generic-password")
+            else:
+                service = "io.vanta.daemon." + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+                subprocess.run(["security", "delete-generic-password", "-s", service, "-a", index],
+                               capture_output=True, timeout=10)
 
         stack.callback(erase_keychain)
         ipc("listProfiles", error="unauthorized")

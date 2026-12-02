@@ -2,7 +2,7 @@
 """Run the macOS profile privacy matrix with the real daemon and two visible custom browsers."""
 import argparse
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import hmac
@@ -511,27 +511,36 @@ def mac(key, payload):
     return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
 
+def daemon_channel(root):
+    if hasattr(socket, "AF_UNIX"):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(14)
+        sock.connect(str(root / "daemon.sock"))
+        return sock
+    # The daemon derives its SID-protected pipe name from the raw IPC dir string.
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:24]
+    return open(rf"\\.\pipe\vanta-{digest}", "r+b", buffering=0)
+
+
 def daemon_rpc(root, method, **fields):
     key = (root / "daemon.key").read_bytes()
     nonce = secrets.token_hex(32)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(14)
-        sock.connect(str(root / "daemon.sock"))
-        with sock.makefile("rwb") as wire:
-            def send(obj):
-                wire.write(json.dumps(obj).encode() + b"\n")
-                wire.flush()
-            send({"hello": 1, "mutual": 1, "nonce": nonce})
-            hello = json.loads(wire.readline(4096))
-            require(hmac.compare_digest(hello["proof"], mac(key, "vanta-daemon-v1:" + nonce)),
-                    "invalid daemon proof")
-            challenge = hello["challenge"]
-            require(bool(re.fullmatch(r"[0-9a-f]{32}", challenge)), "invalid daemon challenge")
-            send({"id": nonce, "request": {"method": method, **fields},
-                  "clientProof": mac(key, f"vanta-client-v1:{nonce}:{challenge}")})
-            reply = json.loads(wire.readline(65536))
-            require(reply.pop("id") == nonce, "invalid daemon response ID")
-            return reply
+    with closing(daemon_channel(root)) as channel:
+        wire = channel.makefile("rwb") if hasattr(channel, "makefile") else channel
+        def send(obj):
+            wire.write(json.dumps(obj).encode() + b"\n")
+            wire.flush()
+        send({"hello": 1, "mutual": 1, "nonce": nonce})
+        hello = json.loads(wire.readline(4096))
+        require(hmac.compare_digest(hello["proof"], mac(key, "vanta-daemon-v1:" + nonce)),
+                "invalid daemon proof")
+        challenge = hello["challenge"]
+        require(bool(re.fullmatch(r"[0-9a-f]{32}", challenge)), "invalid daemon challenge")
+        send({"id": nonce, "request": {"method": method, **fields},
+              "clientProof": mac(key, f"vanta-client-v1:{nonce}:{challenge}")})
+        reply = json.loads(wire.readline(65536))
+        require(reply.pop("id") == nonce, "invalid daemon response ID")
+        return reply
 
 
 def require(condition, message):
