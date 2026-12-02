@@ -1,33 +1,37 @@
 package realtime
 
-import "testing"
+import (
+	"testing"
+
+	"vanta-browser/server/internal/auth"
+	"vanta-browser/server/internal/bookmark"
+)
 
 func TestAccountAndSourceIsolation(t *testing.T) {
 	h := NewHub()
-	source, leave := h.Subscribe("a", "one")
-	defer leave()
-	foreign, cancel := h.Subscribe("b", "two")
-	defer cancel()
-	peer, closePeer := h.Subscribe("a", "two")
-	h.Publish("a", "one", Notice{Event: "bookmark_changed", ScopeID: "scope", Version: 42})
+	defer h.Close()
+	source := h.subscribe(auth.Principal{UserID: "a", DeviceID: "one"})
+	foreign := h.subscribe(auth.Principal{UserID: "b", DeviceID: "two"})
+	peer := h.subscribe(auth.Principal{UserID: "a", DeviceID: "two"})
+	h.Publish(bookmark.Change{UserID: "a", SourceDevice: "one", ScopeID: "scope", Version: 42})
 	select {
-	case n := <-peer:
+	case n := <-peer.events:
 		if n.Version != 42 {
 			t.Fatal(n)
 		}
 	default:
 		t.Fatal("missing event")
 	}
-	for _, ch := range []<-chan Notice{source, foreign} {
+	for _, ch := range []<-chan Notice{source.events, foreign.events} {
 		select {
 		case <-ch:
 			t.Fatal("event escaped its audience")
 		default:
 		}
 	}
-	closePeer()
-	closePeer()
-	if _, ok := <-peer; ok {
+	h.unsubscribe(peer)
+	h.unsubscribe(peer)
+	if _, stopped := peer.stopped(); !stopped {
 		t.Fatal("subscription still open")
 	}
 }

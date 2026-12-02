@@ -4,13 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"time"
 )
 
 type Principal struct {
 	UserID, SessionID, DeviceID string
+	ExpiresAt                   time.Time
+}
+
+type principalKey struct{}
+
+func WithPrincipal(ctx context.Context, principal Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, principal)
+}
+
+func PrincipalFromContext(ctx context.Context) (Principal, bool) {
+	principal, ok := ctx.Value(principalKey{}).(Principal)
+	return principal, ok
 }
 
 type VerifyFunc func(context.Context, string) (Principal, error)
+
+type RevocationIndex interface {
+	Has(ctx context.Context, sessionID string) (bool, error)
+	Record(ctx context.Context, sessions []string) error
+}
 
 type Device struct {
 	ID       string `json:"device_id" binding:"required,uuid"`
@@ -29,6 +48,21 @@ type Login struct {
 type OTPRequest struct {
 	Target  string `json:"target" binding:"required"`
 	Purpose string `json:"purpose" binding:"oneof=register login"`
+}
+
+const (
+	PurposeRegister = "register"
+	PurposeLogin    = "login"
+	AccessTTL       = 2 * time.Hour
+	RefreshTTL      = 30 * 24 * time.Hour
+)
+
+type OTPMessage struct {
+	Channel    string `json:"channel"`
+	Target     string `json:"target"`
+	Purpose    string `json:"purpose"`
+	Code       string `json:"code"`
+	IssuanceID string `json:"issuance_id"`
 }
 
 type Register struct {
@@ -52,9 +86,21 @@ func (p *RegistrationPassword) UnmarshalJSON(data []byte) error {
 
 var (
 	ErrInvalidRegistration = errors.New("invalid registration")
+	ErrInvalidArgument     = errors.New("invalid authentication input")
 	ErrAccountExists       = errors.New("account already exists")
+	ErrUnauthorized        = errors.New("authentication required")
+	ErrForbidden           = errors.New("authentication forbidden")
+	ErrRefreshTokenRevoked = errors.New("device session revoked")
 	ErrUnavailable         = errors.New("authentication dependency unavailable")
 )
+
+type RateLimit struct{ RetryAfter time.Duration }
+
+func (*RateLimit) Error() string { return "authentication rate limited" }
+
+var idPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 // ConsumeRegistrationCode redeems exactly the issuance validated by Verify.
 // Expiry, replacement, or a previous redemption invalidate the proof.

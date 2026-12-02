@@ -16,9 +16,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"vanta-browser/server/internal/auth"
+	"vanta-browser/server/internal/auth/delivery"
 	"vanta-browser/server/internal/auth/repo"
 	"vanta-browser/server/internal/auth/service"
+	bookmarkrepo "vanta-browser/server/internal/bookmark/repo"
+	bookmarksvc "vanta-browser/server/internal/bookmark/service"
 	"vanta-browser/server/internal/config"
+	extensionrepo "vanta-browser/server/internal/extension/repo"
+	extensionsvc "vanta-browser/server/internal/extension/service"
+	profilecrypt "vanta-browser/server/internal/profile/crypt"
+	profilerepo "vanta-browser/server/internal/profile/repo"
+	profilesvc "vanta-browser/server/internal/profile/service"
+	"vanta-browser/server/internal/realtime"
 	"vanta-browser/server/internal/router"
 )
 
@@ -59,6 +69,33 @@ func configureServices(ctx context.Context, cfg config.Config) (router.Services,
 	if cfg.RegistrationKey == nil {
 		return router.Services{}, func() {}, nil
 	}
+	var keys profilecrypt.KeyProvider
+	if vault := cfg.ProxyVault; vault != nil {
+		provider, err := profilecrypt.NewTransit(vault.Address, vault.Token, vault.Key)
+		if err != nil {
+			return router.Services{}, nil, err
+		}
+		keys = provider
+	}
+	var objects extensionrepo.ObjectStore
+	var catalog extensionsvc.StoreSource
+	if object := cfg.ObjectStore; object != nil {
+		store, err := extensionrepo.NewObjects(extensionrepo.ObjectOptions{
+			Provider: object.Provider, Bucket: cfg.ObjectBucket, Region: object.Region, Endpoint: object.Endpoint,
+			AccessKeyID: object.AccessKeyID, SecretKey: object.SecretKey, SessionToken: object.SessionToken,
+		})
+		if err != nil {
+			return router.Services{}, nil, err
+		}
+		objects = store
+	}
+	if cfg.ExtensionCatalogURL != "" {
+		source, err := extensionrepo.NewCatalog(cfg.ExtensionCatalogURL)
+		if err != nil {
+			return router.Services{}, nil, err
+		}
+		catalog = source
+	}
 	addr := cfg.RedisAddr
 	if !strings.Contains(addr, "://") {
 		addr = "redis://" + addr
@@ -74,8 +111,37 @@ func configureServices(ctx context.Context, cfg config.Config) (router.Services,
 		return router.Services{}, nil, errors.New("invalid VANTA_DATABASE_URL")
 	}
 	cache := redis.NewClient(opt)
-	registration := service.NewRegistration(repo.NewPostgres(pool), repo.NewRegistrationCodes(cache, *cfg.RegistrationKey))
-	return router.Services{Registration: registration}, func() {
+	store := repo.NewPostgres(pool)
+	codes := repo.NewOTPCodes(cache, *cfg.RegistrationKey)
+	registration := service.NewRegistration(store, codes)
+	services := router.Services{Registration: registration}
+	var stopRetention, stopRealtime func()
+	if cfg.Auth != nil {
+		var sender service.OTPSender
+		if cfg.Auth.OTPGatewayURL != "" {
+			sender = delivery.NewGateway(cfg.Auth.OTPGatewayURL, cfg.Auth.OTPGatewayToken)
+		}
+		tokens := auth.NewAccessTokens(cfg.Auth.SigningSeed, cfg.Auth.Issuer, cfg.Auth.Audience)
+		hub := realtime.NewHub()
+		relay := realtime.NewRedis(cache, hub)
+		index := relay.WithRevocationBroadcast(repo.NewRevocations(cache))
+		authentication := service.NewAuthentication(registration, store, codes, sender, tokens, index)
+		services.Auth, services.Verify = authentication, authentication.Verify
+		services.Profiles = profilesvc.New(profilerepo.NewPostgres(pool), keys)
+		services.Extensions = extensionsvc.New(extensionrepo.NewPostgres(pool), objects, catalog)
+		bookmarkStore := bookmarkrepo.NewPostgres(pool)
+		services.Bookmarks = bookmarksvc.New(bookmarkStore, relay.Publish)
+		services.WebSocket = realtime.NewGateway(hub, authentication.Verify, bookmarkStore.OwnsScope).Handle
+		stopRealtime = relay.Start(ctx)
+		stopRetention = startBookmarkRetention(ctx, bookmarkStore.Archive, time.Minute, time.Hour)
+	}
+	return services, func() {
+		if stopRetention != nil {
+			stopRetention()
+		}
+		if stopRealtime != nil {
+			stopRealtime()
+		}
 		pool.Close()
 		_ = cache.Close()
 	}, nil

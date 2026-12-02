@@ -1,8 +1,6 @@
 package router
 
 import (
-	"strings"
-
 	"github.com/gin-gonic/gin"
 
 	"vanta-browser/server/internal/auth"
@@ -21,7 +19,8 @@ type Services struct {
 	Auth         authsvc.Service
 	Registration authsvc.Registrar
 	Profiles     profilesvc.Service
-	Bookmarks    bookmarksvc.Service
+	BookmarkPull bookmarksvc.Puller
+	Bookmarks    bookmarksvc.Syncer
 	Extensions   extsvc.Service
 	Verify       auth.VerifyFunc
 	WebSocket    gin.HandlerFunc
@@ -33,31 +32,10 @@ func New(s Services) *gin.Engine {
 	r.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	public := r.Group("/api/v1")
-	protected := public.Group("", func(c *gin.Context) {
-		scheme, token, ok := strings.Cut(c.GetHeader("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-			httpx.Fail(c, httpx.Unauthorized)
-			return
-		}
-		if s.Verify == nil {
-			httpx.Fail(c, httpx.NotReady)
-			return
-		}
-		p, err := s.Verify(c.Request.Context(), token)
-		if err != nil {
-			httpx.Fail(c, err)
-			return
-		}
-		if p.UserID == "" || p.SessionID == "" {
-			httpx.Fail(c, httpx.Unauthorized)
-			return
-		}
-		c.Set("principal", p)
-		c.Next()
-	})
+	protected := public.Group("", gatewayAuth(s.Verify))
 	authhttp.Register(public, protected, s.Auth, s.Registration)
 	profilehttp.Register(protected, s.Profiles)
-	bookmarkhttp.Register(protected, s.Bookmarks)
+	bookmarkhttp.Register(protected, s.BookmarkPull, s.Bookmarks)
 	exthttp.Register(protected, s.Extensions)
 	protected.GET("/ws", func(c *gin.Context) {
 		if s.WebSocket == nil {

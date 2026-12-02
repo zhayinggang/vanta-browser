@@ -17,3 +17,12 @@ type Service interface {
 	Refresh(context.Context, auth.Refresh) (auth.Tokens, error)
 	Logout(context.Context, auth.Principal) error
 }
+
+// A future OAuth 2.0 or enterprise SSO adapter verifies its provider's
+// callback before returning a stable issuer/subject identity. Account linking
+// and local token issuance remain separate service decisions.
+type FederatedProvider interface {
+	VerifyCallback(ctx context.Context, callback string) (FederatedIdentity, error)
+}
+
+type FederatedIdentity struct{ Issuer, Subject string }

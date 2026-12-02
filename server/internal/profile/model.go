@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -10,6 +12,13 @@ type SyncMode string
 const (
 	AccountShared   SyncMode = "account_shared"
 	ProfileIsolated SyncMode = "profile_isolated"
+)
+
+var (
+	ErrInvalid       = errors.New("invalid profile configuration")
+	ErrNotFound      = errors.New("profile resource not found")
+	ErrAlreadyExists = errors.New("profile template already exists")
+	ErrUnavailable   = errors.New("profile dependency unavailable")
 )
 
 type Proxy struct {
@@ -25,6 +34,29 @@ type Write struct {
 	Mode        SyncMode        `json:"bookmark_sync_mode" binding:"oneof=account_shared profile_isolated"`
 	Proxy       *Proxy          `json:"proxy"`
 }
+
+// An explicit null clears the proxy. An omitted field would otherwise silently
+// clear existing credentials on a full replacement.
+func (w *Write) UnmarshalJSON(data []byte) error {
+	type fields Write
+	var input struct {
+		fields
+		Proxy json.RawMessage `json:"proxy"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || input.Proxy == nil {
+		return ErrInvalid
+	}
+	decoder = json.NewDecoder(bytes.NewReader(input.Proxy))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input.fields.Proxy); err != nil {
+		return ErrInvalid
+	}
+	*w = Write(input.fields)
+	return nil
+}
+
 type Profile struct {
 	ID          string          `json:"id"`
 	Name        string          `json:"name"`

@@ -307,3 +307,153 @@ await window.vanta.setProfileRuntime(profileId, {
 T-402 仍为 `[/]`。图形与音频微扰、硬件与屏幕参数覆盖、指定经纬度及虚拟媒体设备仍未交付，设备和平台继续使用原生身份。T-401 仍需 macOS x64 和 Windows x64/arm64 构建机验收。
 
 提交前复跑 `make check`、Electron 进程测试、Daemon 格式检查、锁定依赖测试和构建，均通过。显式传入 macOS arm64 Chromium 路径复跑 `profile_matrix.py --browser`，两个真实环境通过。沿用现有 macOS arm64 产物，下一步继续 T-402 剩余维度与 T-401 其他原生平台验收。
+
+## 2026-12-02 · T-102 邮箱、短信验证码与登录签发
+
+验证码沿用 T-101 的规范化目标和用途 HMAC。Redis 将发送额度检查、重发、尝试次数和过期时间写入同一个原子操作。每个目标和用途的发送间隔为 30 秒，每小时最多 5 次。验证码有效期为 5 分钟，每次签发有 5 次尝试。投递失败只撤销对应签发，发送额度保留。验证码请求走统一流程，注册和登录各有独立用途。
+
+密码登录沿用 Argon2id PHC，复用注册的计算并发上限。密码和验证码登录均签发带 `iss`、`aud`、`sub`、`sid`、`did` 的 2 小时 EdDSA JWT，另生成 30 天的 256 位不透明刷新令牌。PostgreSQL 仅存该刷新令牌的 SHA-256。OAuth 2.0 和企业 SSO 预留回调验证接口。
+
+部署时，在已有 `VANTA_DATABASE_URL`、`VANTA_REDIS_ADDR` 和 `VANTA_OTP_HMAC_KEY` 基础上配置 `VANTA_JWT_ED25519_SEED`（32 字节随机种子的标准 Base64）、`VANTA_JWT_ISSUER` 和 `VANTA_JWT_AUDIENCE`。同一环境的认证副本共用 HMAC 参数、签名种子及 JWT 声明配置。短信和邮件由 `VANTA_OTP_GATEWAY_URL` 与 `VANTA_OTP_GATEWAY_TOKEN` 指定的 HTTPS 投递网关处理。网关接收有 Bearer 认证的 JSON POST，字段为 `channel`（`email` 或 `sms`）、`target`、`purpose`、`code` 和 `issuance_id`，以 2xx 确认接收。未配置投递网关时，发送验证码返回 503。
+
+`make test-db`、`cd server && go vet ./... && go test -race ./internal/auth/... ./internal/router/... && go test ./...` 及 `make test-contracts` 均通过。PostgreSQL 16 和 Redis 7 使用临时容器。真实存储回归覆盖邮箱和短信的注册与登录、无效或重放验证码、重发、限流、投递故障、停用账号、JWT 主体和刷新摘要。HTTPS 投递用本地测试服务验证请求与重定向处理。实际邮件和短信网关的部署凭据由上线环境提供。接续任务为 **T-103**。
+
+## 2026-12-02 · T-103 令牌轮换、吊销与网关鉴权
+
+PostgreSQL 用设备会话行锁串行轮换。同一事务归档旧摘要并替换当前摘要。使用已归档的令牌会提交整条会话链的吊销，再返回 `401 refresh_token_revoked`。开始处理的刷新有独立的短超时，客户端断开后仍可提交已检测到的重放吊销。丢失刷新响应后重试旧令牌也按重放处理，需要重新登录。
+
+网关验证 EdDSA 签名、`iss`、`aud`、有效期和会话标识，将签名中的账号、会话及设备注入请求上下文。登出吊销当前会话。可信后端入口 `ChangePassword` 验证当前密码并在一笔事务内吊销该账号的所有已有会话，`KickSession` 按账号归属吊销指定会话。改密和管理踢出沿用服务内部入口，公开 HTTP 契约与数据库结构保持原有定义。
+
+Redis 索引记录已吊销的 `sid`，有效期覆盖 2 小时访问令牌窗口。索引命中直接拒绝，缺失时读取 PostgreSQL 的会话与账号状态。Redis 读失败返回 503，Redis 写失败时 PostgreSQL 的吊销仍已生效。既有 WebSocket 连接的主动断开由 T-108 的实时网关处理。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。PostgreSQL 16 和 Redis 7 的竞态集成测试覆盖 8 路验证码登录仅一次成功、12 路刷新仅一次签发及已签发令牌随即失效，以及跨会话隔离、改密、登出、管理踢出、索引缺失和不可用、请求断开与事务回滚。临时容器已清理。 |
+| `cd server && go vet ./... && go test -race ./internal/auth/... ./internal/router/... && go test ./...` | 全部通过。 |
+| `make test-contracts` | SQL 基线与初始迁移一致，OpenAPI 路由和响应契约通过。 |
+
+下一项可领取 **T-104 实现环境 CRUD、配置与代理信封加密**。T-402 保持 `[/]`。
+
+## 2026-12-02 · T-104 环境 CRUD、配置与代理信封加密
+
+环境和私有模板的 SQL 查询、更新与删除均使用经网关验证的账号主体。v1 配置按 OpenAPI 的版本化 schema 验证，完整 PUT 保存逐维改动，显式 `proxy: null` 清除代理。生成预览可随机选取语言与时区预设，也可从当前账号选定的已保存模板载入参数。模板和环境通过原有 API 在同账号设备间读取。
+
+代理信封使用逐次生成的 AES-256 数据密钥和 GCM 随机 96 位 nonce，认证数据绑定账号和环境。PostgreSQL 保存密文、nonce、KMS 包裹密钥与标识。列表和详情摘要仅返回 `has_proxy`。授权 runtime 按需解密并返回代理，响应带 `Cache-Control: no-store`。KMS 失败时，需加解密的请求返回 503，失败更新不提交。
+
+生产适配器通过 HTTPS 使用 Vault Transit。部署配置为 `VANTA_PROXY_VAULT_ADDR`、`VANTA_PROXY_VAULT_TOKEN` 与 `VANTA_PROXY_VAULT_KEY`。部署方提供允许相应 data key 和 decrypt 操作的密钥与凭据。未配置时可使用无代理环境。HTTPS 协议已用本机测试服务验证，实际 Vault 实例留待部署联调。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。PostgreSQL 16 和 Redis 7 临时容器覆盖原有认证和新增环境路由，验证跨账号读写、模板归属、代理密文、解密边界与 KMS 失败的更新回滚。 |
+| `cd server && go vet ./... && go test -race ./internal/profile/... ./internal/bookmark/... && go test ./...` | 通过。覆盖 v1 契约与校验、密文防篡改、账号与环境绑定、Vault HTTPS 适配、过往后端测试。 |
+| `make test-contracts` | 通过。原有 OpenAPI、数据库设计与初始迁移保持一致。 |
+
+下一项 **T-105 快照、作用域和增量读取** 已领取。
+
+## 2026-12-02 · T-105 书签快照、作用域和增量读取
+
+`GET /api/v1/bookmarks/sync` 从 JWT 获取账号。默认使用该账号的全零 UUID 共享空间，指定环境时校验环境归属。首次读取在一笔事务中初始化书签栏、其他书签两个永久根、两条版本 1 后像及作用域水位。对已有空版本 0 空间复用同一路径。并发首次读取共享同一组根标识。
+
+水位、归档下界和节点在同一只读 `REPEATABLE READ` 快照中查询。游标 0 返回全部存活节点。增量返回游标之后且不超过读取水位的最终后像，包含墓碑。无变化时返回空数组和一致水位。超前游标返回 `409 version_conflict`，低于归档下界的非零游标返回 `410 snapshot_required`，两者均附当前水位。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。PostgreSQL 16 和 Redis 7 的回归包含 16 路并发首次读取、版本 1 初始化回滚、账号及空间隔离。全量和增量均在读取水位后插入一次并发提交，读取仍保留原水位及对应节点。覆盖墓碑、游标边界和 5,000 条书签的全量快照。原有认证与 T-104 集成测试通过。 |
+| `cd server && go vet ./... && go test -race ./internal/profile/... ./internal/bookmark/... && go test ./...` | 全部通过。 |
+| `make test-contracts` | SQL 基线比对和 OpenAPI 路由校验通过。 |
+
+下一项可领取 **T-106 提交原子变更与幂等回执**。书签批次写入与幂等回执由该任务接入。
+
+## 2026-12-02 · T-106 书签原子提交与幂等回执
+
+`POST /api/v1/bookmarks/sync` 在 JWT 账号及作用域的行锁内，按回执、归档下界、当前水位的顺序处理请求。回执摘要覆盖接口、规范化 UUID、基线和有序操作。相同批次重放返回原 ACK，内容不同返回 `409 batch_id_reused`。有变化时推进一个版本，同一节点批内多次变更只保留最终后像。无变化时仍持久化 ACK。
+
+字段级编辑、移动和墓碑处理按持锁后服务端接纳顺序应用。任何节点校验失败会回滚整个批次。文件夹级联删除保留先前移出的节点。显式编辑或移动可复活目标墓碑，要求父文件夹存活且同作用域。复活不会自动恢复其后代。回执的冲突计数记录显式复活次数。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。真实 PostgreSQL 16 回归覆盖 12 路同批次重放、同基线提交的唯一胜者、丢 ACK 后重试、跨账号和跨空间父节点、环检测、级联删除、显式复活，以及取消后原批次成功重试。Redis 7 下的原有认证集成测试通过。 |
+| `cd server && go vet ./... && go test -race ./internal/bookmark/... && go test ./...` | 全部通过。 |
+| `make test-contracts` | OpenAPI 路由和 SQL 基线校验通过。 |
+
+下一项 **T-107 分数键重排、保留与人工恢复** 已领取。提交后的 Redis 广播和 WSS 由 T-108 接入。
+
+## 2026-12-02 · T-107 书签重排、历史恢复与归档
+
+`POST /api/v1/bookmarks/rebalance` 按现有 `(rank_key, node_uuid)` 顺序给存活子节点分配等距 16 位 base62 键。变动键生成后像和新版本，重复提交返回原回执。已等距的子节点保持当前版本。
+
+`GET /api/v1/bookmarks/history` 列出最近 30 天可恢复的版本。`POST /api/v1/bookmarks/restore` 用指定版本的节点后像重建所选子树并提交新版本。子树根保留当前合法位置，当前父节点不可用或恢复会形成环时返回带处理提示的 `409 invalid_tree`。所选子树内晚于恢复点新增的节点随恢复写为墓碑。
+
+归档按空间加锁，物理清理达到 90 天且未被任何子行引用的墓碑。下界随实际清理的最大版本推进，较早的非零拉取游标返回 `410 snapshot_required`。每个节点保留 30 天窗口前的最后一份后像，幂等回执随空间保留。启用 JWT 的 API 进程启动 1 分钟后开始首轮归档，之后每轮结束 1 小时复扫，退出时取消并等待当前扫描结束。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。真实 PostgreSQL 16 回归覆盖等键与耗尽重排、按历史版本精确恢复、当前父节点冲突、窗口基线重建、90 天墓碑清理、引用延后、归档失败回滚及回执保留。认证、环境和既有书签集成测试通过。 |
+| `cd server && go vet ./... && go test -race ./internal/bookmark/... && go test ./...` | 全部通过。 |
+| `cd server && go test -race ./cmd/api` | 通过。退出会取消进行中的归档并等待结束。 |
+| `make test-contracts` | 通过。OpenAPI 路由与 SQL 基线校验一致。 |
+
+下一项可领取 **T-108 接入 Redis 广播与 WSS 网关**。
+
+## 2026-12-02 · T-202 认证与安全库适配
+
+SDK 使用 TLS 1.3 对接密码与验证码登录、刷新轮换和登出吊销。凭据键按 API origin、设备、账号和会话隔离，令牌与会话索引由宿主 `SecureStorageProvider` 持久化。Rust 宿主可通过 `init_with_root_certificate` 为私有部署追加受信根证书。
+
+访问令牌在联网时提前 30 秒续期。`CoreClient::with_access_token` 绑定请求发起时的会话，普通 401 最多续期并重试一次。并发调用共享一轮刷新，调用方取消后已开始的刷新继续持久化。明确吊销或重试仍返回 401 时清除凭据并通知宿主。轮换前写入安全库标记，响应丢失或新令牌落库失败时要求重新登录。
+
+退出先在安全库中移出活跃会话。待吊销会话在重新联网或 SDK 重开时使用自己的访问令牌补发登出，必要时先为该会话续期。收到 204 或已吊销的 401 后删除该会话凭据。可选的本地数据清理只删除当前账号的书签投影与待提交操作。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd core-sdk && cargo check --workspace --all-targets --locked` | 通过。`cargo fmt --all -- --check` 同时通过。 |
+| `cd core-sdk && cargo test --test auth --locked` | 17/17 通过。回环 TLS 回归覆盖登录与请求格式、并发与迟到 401、重放吊销、离线与重启补发、取消、跨账号隔离及安全库故障。 |
+| `cd core-sdk && cargo test --workspace --locked && sh scripts/test-ffi.sh` | 22 项 Rust 测试与 C ABI 冒烟测试通过。 |
+| `make test-sdk`、`make bindings` | 通过。生成 Kotlin、Swift 绑定及宿主头文件。 |
+
+该轮发现桌面 Daemon 的独立 `Cargo.lock` 还缺少 HTTPS 依赖。首次锁定检查因此退出，随后在临时副本刷新锁文件并验证通过。
+
+按全仓计划下一项可领取 **T-108 接入 Redis 广播与 WSS 网关**。跨端 SDK 可接续 **T-201 扩展 SQLite 本地投影与批次事务**。
+
+## 2026-12-02 · T-108 Redis 广播与 WSS 网关
+
+书签批次、重排和人工恢复在 PostgreSQL 确认提交且水位推进后发布账号、作用域、版本和来源设备。失败事务、无变化和回执重放不发布。Redis Pub/Sub 只送变更提示，发布失败时客户端可用最后持久化的游标补拉。
+
+`/api/v1/ws` 使用 TLS 1.3 和 T-103 的 Bearer 鉴权。连接绑定账号、设备和会话，投递前核验会话及环境归属，排除来源设备。服务端每 25 秒发送 Ping，并等待匹配的 Pong 10 秒。慢消费者通过有界队列隔离，超限关闭码为 `1013`。吊销时本实例主动断开，并通知其他实例发送 `session_revoked` 后以 `1008` 关闭。心跳和投递前重验覆盖吊销通知遗漏。
+
+`make test-db` 通过。使用 PostgreSQL 16、Redis 7 与两套回环 TLS 网关验证提交后广播、来源设备排除、账号隔离、登出跨实例断连、掉线补拉以及丢通知补偿。`cd server && go vet ./... && go test -race ./internal/realtime/... ./internal/extension/... && go test ./...` 和 `make test-contracts` 均通过。竞态用例还覆盖升级、过期、心跳和慢消费者。
+
+## 2026-12-02 · T-109 插件包分发
+
+上传与商店收藏使用相同的 CRX3 验签、签名公钥 ID、MV3 manifest 版本和整包 SHA-256 校验。对象以账号和摘要定位，已入库的同版本异摘要返回 `409`。存储失败回滚包记录，签名失败回滚分配修改。S3 下发前核对对象原生 SHA-256，OSS 核对上传时保存的摘要元数据。支持对象版本时，5 分钟下载签名绑定该对象版本。
+
+全局和指定环境分配均使用 JWT 账号。环境优先覆盖全局，禁用的环境分配也会屏蔽全局项。请求须显式设置 `auto_update`。开启后只从当前账号已验证的包中按数字版本择新，关闭时使用固定版本。
+
+部署配置为 `VANTA_OBJECT_BUCKET`、`VANTA_OBJECT_REGION`、`VANTA_OBJECT_ACCESS_KEY_ID`、`VANTA_OBJECT_SECRET_ACCESS_KEY`。`VANTA_OBJECT_PROVIDER` 支持 `s3`（默认）和 `oss`，可按部署设置 HTTPS `VANTA_OBJECT_ENDPOINT` 与 `VANTA_OBJECT_SESSION_TOKEN`。启用收藏时配置 `VANTA_EXTENSION_CATALOG_URL`，服务按 `<base>/<crx_id>.crx` 取包。
+
+`make test-db`、`cd server && go vet ./... && go test -race ./internal/realtime/... ./internal/extension/... && go test ./...`、`make test-contracts` 均通过。真实 PostgreSQL 回归覆盖并发不可覆盖、存储与签名失败回滚、跨账号隔离、环境覆盖和自动升级策略。S3、OSS 和商店接口使用本地 HTTPS 与注入存储完成验收，实际云桶与商店服务留待部署联调。
+
+后端接续任务为 **T-110 恢复演练** 与 **T-111 接入脱敏指标和网关弹性验证**。
+
+## 2026-12-02 · T-201 SQLite 本地投影与批次事务
+
+SDK 使用两个 WAL 读连接和一个串行写连接。按账号与作用域分别保存服务端后像、最后连续应用的水位、本地投影和原始 Outbox。v1 数据库在事务中迁移到 v2，保留原操作与 FIFO 顺序。
+
+接收本地编辑时同一事务写原始操作和本地投影。封包等待 500 ms 安静期，连续操作最长等待 1 秒，每批最多 256 条原始操作。相邻编辑及同父拖动可合并，跨父移动和依赖顺序保留。冻结时一并提交批次 ID、基线、有序成员与请求字节。ACK 只确认该批，后续补拉覆盖其版本时才收起本地投影中的批次效果。
+
+`cd core-sdk && cargo test --test outbox --locked` 7/7 通过。覆盖 v1 迁移、WAL 读写并发、事务回滚、账号和作用域隔离、防抖上限、合并顺序及重启后逐字节恢复请求。同轮接续 T-203。
+
+## 2026-12-02 · T-203 书签合并状态机
+
+首次同步前宿主通过 `stage_initial_bookmarks` 提交含两棵永久根的本地树。`AwaitingInitialChoice` 时本地树继续可读写。`resolve_initial_bookmarks` 将选择持久化，恢复联网后继续执行。合并按父子依赖导入，按根的类型映射云端根，并为与云端快照冲突的普通 UUID 分配新标识。
+
+推送成功后从原水位补拉，超时或丢 ACK 时重传原请求。明确的 `409 version_conflict` 先补拉，再生成新批次重放，连续三次冲突后暂停自动重试并保留操作。拉取或推送收到 `410 snapshot_required` 时保留 Outbox 并换基，仍可解析的操作继续提交。宿主可查询待处理操作，并显式替换或丢弃。`MoveBetween` 保存相邻节点 UUID，在同键或间隙耗尽时先持久化并提交重排请求，补拉后重新计算移动键。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd core-sdk && cargo test --test convergence --locked` | 13/13 通过。回环 TLS 模拟双设备离线并发、丢 ACK 原字节重传及 409 补拉重放，断言两端最终树与水位完全相同。另覆盖首次合并与覆盖、410、墓碑复活、同键重排、取消、跨账号隔离和 5,000 个普通节点的快照。 |
+| `cd core-sdk && cargo check --workspace --all-targets --locked && cargo test --workspace --locked && sh scripts/test-ffi.sh` | 通过。40 项 Rust 测试及 C ABI 冒烟测试通过。 |
+| `make test-sdk`、`make bindings`、`cd core-sdk && cargo fmt --all -- --check` | 通过。已核对 Kotlin 与 Swift 绑定包含首次选择、待处理操作与锚点移动接口。 |
+
+宿主通过新增接口展示首次选择及手动恢复。前后台与 WSS 通知补偿由 T-204 接续。按当前全仓计划下一项可领取 **T-110 恢复演练**，跨端 SDK 可接续 **T-204 前后台、推送补偿及回调关闭**。
+
+提交前同步了桌面 Daemon 的独立锁文件，以纳入 SDK 的 HTTPS 依赖。已复跑 `make check`、`make test-db`、SDK 格式检查、后端路由竞态测试和 Daemon 锁定依赖检查及测试，均通过。Git 忽略本地数据库、SQLite 辅助文件和 PostgreSQL 转储。

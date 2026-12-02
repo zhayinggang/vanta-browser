@@ -1,5 +1,7 @@
 use crate::{types::*, SdkError};
 
+/// The host must keep values in the platform credential store. Each successful
+/// set atomically replaces one entry. Deleting an absent entry succeeds.
 #[uniffi::export(with_foreign)]
 pub trait SecureStorageProvider: Send + Sync {
     fn get_secret(&self, key: String) -> Result<Option<Vec<u8>>, SdkError>;
@@ -53,6 +55,30 @@ pub trait BookmarkSyncModule: Send + Sync {
     ) -> Result<(), SdkError>;
     async fn trigger_sync_now(&self, scope_id: String) -> Result<SyncResult, SdkError>;
     async fn get_sync_status(&self, scope_id: String) -> Result<SyncStatus, SdkError>;
+    /// Before first synchronization, hand off the local model including its two permanent roots.
+    /// A true result requires a choice. The temporary tree stays visible until it is resolved.
+    async fn stage_initial_bookmarks(
+        &self,
+        scope_id: String,
+        local_tree: Vec<BookmarkNodeDto>,
+    ) -> Result<bool, SdkError>;
+    /// Persist the choice, then synchronize. An offline result keeps the choice for reconnection.
+    async fn resolve_initial_bookmarks(
+        &self,
+        scope_id: String,
+        choice: InitialBookmarkChoice,
+    ) -> Result<SyncResult, SdkError>;
+    async fn get_pending_bookmark_issues(
+        &self,
+        scope_id: String,
+    ) -> Result<Vec<PendingBookmarkIssue>, SdkError>;
+    /// Replace or explicitly discard an unfrozen pending operation by sequence number.
+    async fn resolve_pending_bookmark_issue(
+        &self,
+        scope_id: String,
+        sequence: i64,
+        replacement: Option<BookmarkPatchOp>,
+    ) -> Result<(), SdkError>;
 }
 #[uniffi::export]
 #[async_trait::async_trait]

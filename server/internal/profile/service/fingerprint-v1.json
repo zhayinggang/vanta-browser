@@ -1,0 +1,211 @@
+{
+  "additionalProperties": true,
+  "description": "版本化内核配置。维度扩展随模板版本演进，服务端按注册的模板 schema 校验。",
+  "properties": {
+    "audio_template": {
+      "type": "string"
+    },
+    "client_hints": {
+      "additionalProperties": false,
+      "properties": {
+        "architecture": {
+          "type": "string"
+        },
+        "brands": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "brand": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "brand",
+              "version"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "mobile": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "platform_version": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "font_families": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "graphics": {
+      "additionalProperties": false,
+      "properties": {
+        "canvas_template": {
+          "type": "string"
+        },
+        "webgl_renderer": {
+          "type": "string"
+        },
+        "webgl_vendor": {
+          "type": "string"
+        },
+        "webgpu_template": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "hardware": {
+      "additionalProperties": false,
+      "properties": {
+        "device_memory_gib": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "logical_cores": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_touch_points": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "languages": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "locale_source": {
+      "enum": [
+        "template",
+        "proxy_region",
+        "manual"
+      ]
+    },
+    "location": {
+      "additionalProperties": false,
+      "properties": {
+        "latitude": {
+          "maximum": 90,
+          "minimum": -90,
+          "type": "number"
+        },
+        "longitude": {
+          "maximum": 180,
+          "minimum": -180,
+          "type": "number"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "type": "object"
+    },
+    "media_devices": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "audioinput",
+              "audiooutput",
+              "videoinput"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "platform": {
+      "enum": [
+        "windows",
+        "macos",
+        "android"
+      ]
+    },
+    "profile_seed": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "screen": {
+      "additionalProperties": false,
+      "properties": {
+        "available_height": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "available_width": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "device_pixel_ratio": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "height": {
+          "format": "int64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "width": {
+          "format": "int64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "device_pixel_ratio"
+      ],
+      "type": "object"
+    },
+    "template_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "user_agent": {
+      "type": "string"
+    },
+    "webrtc_policy": {
+      "enum": [
+        "default",
+        "proxy_only",
+        "disabled"
+      ]
+    }
+  },
+  "required": [
+    "schema_version"
+  ],
+  "type": "object"
+}

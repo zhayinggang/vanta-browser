@@ -22,6 +22,10 @@ func (p *Postgres) WithinUserTx(ctx context.Context, f func(UserWriter) error) e
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		return f(userTx{tx})
 	})
+	return postgresError(err)
+}
+
+func postgresError(err error) error {
 	var pgErr *pgconn.PgError
 	var connErr *pgconn.ConnectError
 	var netErr net.Error
@@ -38,6 +42,30 @@ func (p *Postgres) WithinUserTx(ctx context.Context, f func(UserWriter) error) e
 		}
 	}
 	return err
+}
+
+const selectUser = `SELECT id::text, COALESCE(email,''), COALESCE(phone,''),
+		COALESCE(password_hash,''), status::text, created_at FROM users WHERE `
+
+func (p *Postgres) FindByAccount(ctx context.Context, account string) (User, error) {
+	query := selectUser + `phone = $1`
+	if strings.Contains(account, "@") {
+		query = selectUser + `lower(email) = $1`
+	}
+	return scanUser(p.pool.QueryRow(ctx, query, account))
+}
+
+func (p *Postgres) FindByID(ctx context.Context, id string) (User, error) {
+	return scanUser(p.pool.QueryRow(ctx, selectUser+`id = $1::uuid`, id))
+}
+
+func scanUser(row pgx.Row) (User, error) {
+	var user User
+	err := row.Scan(&user.ID, &user.Email, &user.Phone, &user.PasswordHash, &user.Status, &user.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, auth.ErrUnauthorized
+	}
+	return user, postgresError(err)
 }
 
 type userTx struct{ tx pgx.Tx }

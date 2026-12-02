@@ -3,7 +3,7 @@ const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 pub const WIDTH: usize = 16;
 const MAX: u128 = 62u128.pow(WIDTH as u32) - 1;
 
-fn decode(key: &[u8]) -> Result<u128, SdkError> {
+pub(crate) fn decode(key: &[u8]) -> Result<u128, SdkError> {
     if key.len() != WIDTH {
         return Err(SdkError::InvalidArgument);
     }

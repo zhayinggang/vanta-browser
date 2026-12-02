@@ -1,51 +1,133 @@
-// Package realtime owns delivery within one gateway. Redis and WSS adapters attach here.
+// Package realtime relays committed bookmark changes and session revocations.
 package realtime
 
-import "sync"
+import (
+	"strings"
+	"sync"
+
+	"vanta-browser/server/internal/auth"
+	"vanta-browser/server/internal/bookmark"
+)
 
 type Notice struct {
 	Event   string `json:"event"`
 	ScopeID string `json:"scope_id"`
 	Version int64  `json:"version"`
 }
+
+type closeCause uint8
+
+const (
+	closeNormal closeCause = iota
+	closeSlow
+	closeRevoked
+	closeUnavailable
+	closeExpired
+	closeUnexpectedData
+)
+
+const queueSize = 16
+
 type subscriber struct {
-	user, device string
-	events       chan Notice
-}
-type Hub struct {
-	mu      sync.Mutex
-	clients map[*subscriber]struct{}
+	principal auth.Principal
+	events    chan Notice
+	done      chan struct{}
+	cause     closeCause // Read only after done closes.
 }
 
-func NewHub() *Hub { return &Hub{clients: make(map[*subscriber]struct{})} }
-func (h *Hub) Subscribe(user, device string) (<-chan Notice, func()) {
-	s := &subscriber{user: user, device: device, events: make(chan Notice, 16)}
+func (s *subscriber) stopped() (closeCause, bool) {
+	select {
+	case <-s.done:
+		return s.cause, true
+	default:
+		return closeNormal, false
+	}
+}
+
+type Hub struct {
+	mu       sync.Mutex
+	accounts map[string]map[*subscriber]struct{}
+	closed   bool
+}
+
+func NewHub() *Hub { return &Hub{accounts: make(map[string]map[*subscriber]struct{})} }
+
+func (h *Hub) subscribe(p auth.Principal) *subscriber {
+	p.UserID, p.SessionID, p.DeviceID = strings.ToLower(p.UserID), strings.ToLower(p.SessionID), strings.ToLower(p.DeviceID)
+	s := &subscriber{principal: p, events: make(chan Notice, queueSize), done: make(chan struct{})}
 	h.mu.Lock()
-	h.clients[s] = struct{}{}
-	h.mu.Unlock()
-	return s.events, func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if _, ok := h.clients[s]; ok {
-			delete(h.clients, s)
-			close(s.events)
+	defer h.mu.Unlock()
+	if h.closed {
+		s.cause = closeUnavailable
+		close(s.done)
+		return s
+	}
+	if h.accounts[p.UserID] == nil {
+		h.accounts[p.UserID] = make(map[*subscriber]struct{})
+	}
+	h.accounts[p.UserID][s] = struct{}{}
+	return s
+}
+
+func (h *Hub) unsubscribe(s *subscriber) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.remove(s, closeNormal)
+}
+
+func (h *Hub) remove(s *subscriber, cause closeCause) {
+	user := s.principal.UserID
+	peers := h.accounts[user]
+	if _, exists := peers[s]; !exists {
+		return
+	}
+	delete(peers, s)
+	if len(peers) == 0 {
+		delete(h.accounts, user)
+	}
+	s.cause = cause
+	close(s.done)
+}
+
+func (h *Hub) Publish(change bookmark.Change) {
+	event := Notice{Event: "bookmark_changed", ScopeID: change.ScopeID, Version: change.Version}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for peer := range h.accounts[strings.ToLower(change.UserID)] {
+		if strings.EqualFold(peer.principal.DeviceID, change.SourceDevice) {
+			continue
+		}
+		select {
+		case peer.events <- event:
+		default:
+			h.remove(peer, closeSlow)
 		}
 	}
 }
 
-// Slow consumers reconnect and pull from their durable cursor.
-func (h *Hub) Publish(user, sourceDevice string, event Notice) {
+func (h *Hub) Revoke(sessions []string) {
+	revoked := make(map[string]struct{}, len(sessions))
+	for _, sid := range sessions {
+		revoked[strings.ToLower(sid)] = struct{}{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for s := range h.clients {
-		if s.user != user || s.device == sourceDevice {
-			continue
+	for _, peers := range h.accounts {
+		for peer := range peers {
+			if _, ok := revoked[peer.principal.SessionID]; ok {
+				h.remove(peer, closeRevoked)
+			}
 		}
-		select {
-		case s.events <- event:
-		default:
-			delete(h.clients, s)
-			close(s.events)
+	}
+}
+
+func (h *Hub) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+	for _, peers := range h.accounts {
+		for peer := range peers {
+			h.remove(peer, closeUnavailable)
 		}
 	}
 }

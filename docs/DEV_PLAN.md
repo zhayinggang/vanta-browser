@@ -50,49 +50,49 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 验收标准　事务创建唯一邮箱/手机号账号，Argon2id 密码哈希，验证码通过可注入的一次性验证器。重复注册不产生半成品。
   - 自动验证　`make test-db && cd server && go test ./internal/auth/...`
 
-- [ ] **T-102 接入邮箱/短信验证码与登录签发**
+- [x] **T-102 接入邮箱/短信验证码与登录签发**
   - 前置依赖　T-101
   - 涉及文件　`server/internal/auth/service/login.go`、`server/internal/auth/repo/otp.go`、`server/internal/auth/handler/handler.go`
   - 验收标准　验证码按目标和用途限流、原子消费。两种登录均签发 EdDSA 2h JWT 与 30d 不透明令牌，仅保存 SHA-256。留 OAuth2/企业 SSO provider 接口。
   - 自动验证　`cd server && go test ./internal/auth/...`
 
-- [ ] **T-103 轮换、吊销与网关鉴权**
+- [x] **T-103 轮换、吊销与网关鉴权**
   - 前置依赖　T-102
   - 涉及文件　`server/internal/auth/service/rotate.go`、`server/internal/router/auth.go`、`server/internal/auth/repo/sessions.go`
   - 验收标准　并发刷新仅首次成功，旧令牌重放吊销设备链。登出、改密/管理踢出立即拒绝旧 JWT。网关校验签名、iss/aud、过期与 Redis 吊销索引。
   - 自动验证　`cd server && go test -race ./internal/auth/... ./internal/router/...`
 
-- [ ] **T-104 实现环境 CRUD、配置与代理信封加密**
+- [x] **T-104 实现环境 CRUD、配置与代理信封加密**
   - 前置依赖　T-103
   - 涉及文件　`server/internal/profile/repo/postgres.go`、`server/internal/profile/service/profiles.go`
   - 验收标准　跨账号读写不可达。版本化模板支持随机生成、逐维编辑、保存和云端同步。KMS+AES-256-GCM 包裹代理，明文仅在授权 runtime 响应出现。
   - 自动验证　`cd server && go test ./internal/profile/...`
 
-- [ ] **T-105 快照、作用域和增量读取**
+- [x] **T-105 快照、作用域和增量读取**
   - 前置依赖　T-103、T-104
   - 涉及文件　`server/internal/bookmark/repo/pull.go`、`server/internal/bookmark/service/pull.go`
   - 验收标准　双根各自唯一，默认账号/独立环境隔离。并发写入中，全量和增量的内容与返回水位一致。
   - 自动验证　`cd server && go test -race ./internal/bookmark/...`
 
-- [ ] **T-106 提交原子变更与幂等回执**
+- [x] **T-106 提交原子变更与幂等回执**
   - 前置依赖　T-105
   - 涉及文件　`server/internal/bookmark/repo/push.go`、`server/internal/bookmark/service/merge.go`
   - 验收标准　行锁、基线校验、批次摘要、环检测和级联墓碑同事务。丢 ACK 重传只应用一次，并发编辑/移动按服务端接收顺序收敛。
   - 自动验证　`cd server && go test -race ./internal/bookmark/...`
 
-- [ ] **T-107 分数键重排、保留与人工恢复**
+- [x] **T-107 分数键重排、保留与人工恢复**
   - 前置依赖　T-106
   - 涉及文件　`server/internal/bookmark/service/history.go`、`server/internal/bookmark/repo/archive.go`
   - 验收标准　等键/耗尽重排，30 天快照支持恢复子树，90 天墓碑归档后旧游标返回 410，仍保留可恢复的窗口基线。
   - 自动验证　`cd server && go test ./internal/bookmark/...`
 
-- [ ] **T-108 接入 Redis 广播与 WSS 网关**
+- [x] **T-108 接入 Redis 广播与 WSS 网关**
   - 前置依赖　T-103、T-106
   - 涉及文件　`server/internal/realtime/hub.go`、`server/internal/realtime/gateway.go`、`server/internal/realtime/redis.go`
   - 验收标准　事务提交后通知其他授权设备。验证升级、心跳、慢消费者、撤销、掉线补拉及丢通知补偿。
   - 自动验证　`cd server && go test -race ./internal/realtime/...`
 
-- [ ] **T-109 自建插件中心的包分发**
+- [x] **T-109 自建插件中心的包分发**
   - 前置依赖　T-103、T-104
   - 涉及文件　`server/internal/extension/service/packages.go`、`server/internal/extension/repo/objects.go`
   - 验收标准　S3/OSS 私有包校验签名、版本和摘要。环境覆盖全局分配，预签名下载有期限，自动升级由用户决定。
@@ -112,19 +112,19 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 2 · 跨端 Rust Core Sync SDK
 
-- [ ] **T-201 扩展 SQLite 本地投影与批次事务**
+- [x] **T-201 扩展 SQLite 本地投影与批次事务**
   - 前置依赖　T-003、T-106
   - 涉及文件　`core-sdk/crates/core-sync/src/store.rs`、`core-sdk/crates/core-sync/tests/outbox.rs`
   - 验收标准　WAL 读池与串行写入，500ms 原始操作落盘后封包，冻结/确认批次与游标独立，崩溃重开复现相同请求。
   - 自动验证　`cd core-sdk && cargo test --test outbox`
 
-- [ ] **T-202 实现认证与安全库适配**
+- [x] **T-202 实现认证与安全库适配**
   - 前置依赖　T-003、T-103
   - 涉及文件　`core-sdk/crates/core-sync/src/auth.rs`、`core-sdk/crates/core-sync/tests/auth.rs`
   - 验收标准　并发续期单飞，发现吊销通知宿主并清除安全库。离线退出与待吊销会话恢复有测试。
   - 自动验证　`cd core-sdk && cargo test --test auth`
 
-- [ ] **T-203 接入书签合并状态机**
+- [x] **T-203 接入书签合并状态机**
   - 前置依赖　T-201、T-202、T-107
   - 涉及文件　`core-sdk/crates/core-sync/src/sync.rs`、`core-sdk/crates/core-sync/tests/convergence.rs`
   - 验收标准　覆盖首次合并/覆盖、重复 ACK、409 重放、410 换基、父删除后恢复及同键重排。两设备最终树及水位相等。

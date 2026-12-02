@@ -46,7 +46,10 @@ fn lifecycle_rejects_cleartext_and_closes_module_handles() {
             let auth = client.clone().auth();
             client.set_app_foreground(false).unwrap();
             client.notify_network_changed(false).unwrap();
-            assert_eq!(auth.get_valid_access_token().await, Err(SdkError::NotReady));
+            assert_eq!(
+                auth.get_valid_access_token().await,
+                Err(SdkError::Unauthorized)
+            );
             client.shutdown().await.unwrap();
             client.shutdown().await.unwrap();
             assert_eq!(auth.get_valid_access_token().await, Err(SdkError::Closed));

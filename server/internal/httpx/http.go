@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -28,6 +30,30 @@ var (
 	NotReady     = &Fault{Status: 501, Code: "not_implemented", Message: "Service adapter is not connected"}
 )
 
+func AuthError(c *gin.Context, err error) error {
+	var limit *auth.RateLimit
+	switch {
+	case errors.Is(err, auth.ErrInvalidRegistration), errors.Is(err, auth.ErrInvalidArgument):
+		return Invalid
+	case errors.Is(err, auth.ErrAccountExists):
+		return &Fault{Status: 409, Code: "already_exists", Message: "Account already exists"}
+	case errors.Is(err, auth.ErrUnauthorized):
+		return Unauthorized
+	case errors.Is(err, auth.ErrForbidden):
+		return &Fault{Status: 403, Code: "forbidden", Message: "Account or operation is disabled"}
+	case errors.Is(err, auth.ErrRefreshTokenRevoked):
+		return &Fault{Status: 401, Code: "refresh_token_revoked", Message: "Device session revoked"}
+	case errors.As(err, &limit):
+		seconds := max(1, int64((limit.RetryAfter+time.Second-1)/time.Second))
+		c.Header("Retry-After", strconv.FormatInt(seconds, 10))
+		return &Fault{Status: 429, Code: "rate_limited", Message: "Too many attempts"}
+	case errors.Is(err, auth.ErrUnavailable):
+		return &Fault{Status: 503, Code: "unavailable", Message: "Authentication service unavailable"}
+	default:
+		return err
+	}
+}
+
 func Fail(c *gin.Context, err error) {
 	var fault *Fault
 	if !errors.As(err, &fault) {
@@ -35,8 +61,14 @@ func Fail(c *gin.Context, err error) {
 	}
 	c.AbortWithStatusJSON(fault.Status, fault)
 }
-func Principal(c *gin.Context) auth.Principal { return c.MustGet("principal").(auth.Principal) }
-func User(c *gin.Context) string              { return Principal(c).UserID }
+func Principal(c *gin.Context) auth.Principal {
+	principal, ok := auth.PrincipalFromContext(c.Request.Context())
+	if !ok {
+		panic("authenticated route missing gateway principal")
+	}
+	return principal
+}
+func User(c *gin.Context) string { return Principal(c).UserID }
 func Available(ok bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !ok {

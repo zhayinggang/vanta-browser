@@ -78,3 +78,67 @@ func TestRegistrationConfigurationErrorsHideCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigureAuthRoutes(t *testing.T) {
+	cfg := config.Config{
+		DatabaseURL: "postgres://localhost/vanta", RedisAddr: "localhost:6379",
+		RegistrationKey: &[32]byte{1}, Auth: &config.AuthConfig{
+			SigningSeed: [32]byte{1}, Issuer: "https://issuer.example.test", Audience: "vanta-api",
+		},
+	}
+	services, cleanup, err := configureServices(t.Context(), cfg)
+	if err != nil {
+		t.Fatal("authentication configuration failed")
+	}
+	t.Cleanup(cleanup)
+	h := router.New(services)
+	for _, tc := range []struct {
+		path, body string
+		status     int
+	}{
+		{"otp", `{"target":"invalid","purpose":"login"}`, 400},
+		{"otp", `{"target":"reader@example.test","purpose":"login"}`, 503},
+		{"login", `{}`, 400},
+		{"refresh", `{"refresh_token":"malformed"}`, 401},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/auth/"+tc.path, strings.NewReader(tc.body)))
+		if w.Code != tc.status {
+			t.Errorf("%s: got status %d, want %d", tc.path, w.Code, tc.status)
+		}
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/profiles", nil)
+	req.Header.Set("Authorization", "Bearer malformed")
+	h.ServeHTTP(w, req)
+	if services.Verify == nil || services.Profiles == nil || services.Bookmarks == nil ||
+		services.WebSocket == nil || services.Extensions == nil || w.Code != 401 {
+		t.Fatal("authenticated API services were not wired")
+	}
+}
+
+func TestInvalidExtensionStorageConfigurationIsSanitized(t *testing.T) {
+	const secret = "fixture-private-secret"
+	cfg := config.Config{
+		RegistrationKey: &[32]byte{1},
+		ObjectBucket:    "test-fixture",
+		ObjectStore: &config.ObjectStoreConfig{
+			Provider: "s3", Region: "us-east-1", AccessKeyID: "fixture",
+			Endpoint: "https://user:" + secret + "@objects.example.test", SecretKey: secret,
+		},
+	}
+	if _, _, err := configureServices(t.Context(), cfg); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatal("expected sanitized object storage configuration error")
+	}
+}
+
+func TestInvalidProfileKeyProviderConfiguration(t *testing.T) {
+	const marker = "fixture-private-token"
+	cfg := config.Config{
+		RegistrationKey: &[32]byte{1},
+		ProxyVault:      &config.VaultConfig{Address: "http://vault.example.test", Key: "profiles", Token: marker},
+	}
+	if _, _, err := configureServices(t.Context(), cfg); err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("expected sanitized HTTPS-only Vault configuration error")
+	}
+}

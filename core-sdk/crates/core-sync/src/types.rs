@@ -6,14 +6,15 @@ pub struct SdkConfig {
     pub database_path: String,
     pub device_id: String,
 }
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Serialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum Platform {
     Windows,
     Macos,
     Android,
     Ios,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct DeviceInfo {
     pub device_id: String,
     pub platform: Platform,
@@ -75,19 +76,39 @@ pub enum BookmarkPatchOp {
     Delete {
         node_uuid: String,
     },
+    /// Durable placement intent. Anchors identify the neighbors in the destination folder.
+    MoveBetween {
+        node_uuid: String,
+        new_parent_uuid: String,
+        left_uuid: Option<String>,
+        right_uuid: Option<String>,
+    },
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BookmarkDelta {
     pub full: bool,
     pub version: i64,
     pub nodes: Vec<BookmarkNodeDto>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum InitialBookmarkChoice {
+    Merge,
+    ReplaceWithCloud,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PendingBookmarkIssue {
+    pub sequence: i64,
+    pub operation: BookmarkPatchOp,
+}
+
 #[derive(Clone, uniffi::Enum)]
 pub enum SyncPhase {
     Synced,
     Syncing,
     OfflinePending,
     Failed,
+    AwaitingInitialChoice,
 }
 #[derive(Clone, uniffi::Record)]
 pub struct SyncStatus {

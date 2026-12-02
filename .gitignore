@@ -21,6 +21,15 @@
 keystore.properties
 key.properties
 
+# Local database files, SQLite sidecars, and PostgreSQL dumps
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pgdump
+
 # Original product and architecture documents
 /docs/指纹浏览器产品需求文档（PRD).pdf
 /docs/指纹浏览器系统架构设计文档（ADD）.pdf

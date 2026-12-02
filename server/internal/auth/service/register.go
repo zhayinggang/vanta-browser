@@ -2,23 +2,18 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"fmt"
 	"net/mail"
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"golang.org/x/crypto/argon2"
 
 	"vanta-browser/server/internal/auth"
 	"vanta-browser/server/internal/auth/repo"
 )
 
 var (
-	e164             = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
-	registrationCode = regexp.MustCompile(`^[0-9]{6}$`)
+	e164    = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
+	otpCode = regexp.MustCompile(`^[0-9]{6}$`)
 )
 
 type Registration struct {
@@ -50,7 +45,7 @@ func normalizeTarget(raw string) (string, error) {
 
 func (r *Registration) Register(ctx context.Context, in auth.Register) (auth.AccountID, error) {
 	target, err := normalizeTarget(in.Target)
-	if err != nil || !registrationCode.MatchString(in.Code) ||
+	if err != nil || !otpCode.MatchString(in.Code) ||
 		(in.Password != "" && utf8.RuneCountInString(string(in.Password)) < 12) {
 		return auth.AccountID{}, auth.ErrInvalidRegistration
 	}
@@ -87,25 +82,4 @@ func (r *Registration) Register(ctx context.Context, in auth.Register) (auth.Acc
 		return auth.AccountID{}, err
 	}
 	return auth.AccountID{ID: id}, nil
-}
-
-func (r *Registration) hashPassword(ctx context.Context, password auth.RegistrationPassword) (string, error) {
-	select {
-	case r.hashSlots <- struct{}{}:
-		defer func() { <-r.hashSlots }()
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	// RFC 9106, second recommended profile. The PHC parameters are stored with each hash.
-	const memory, passes, lanes = 64 * 1024, 3, 4
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return "", err
-	}
-	key := argon2.IDKey([]byte(password), salt, passes, memory, lanes, 32)
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, memory, passes, lanes,
-		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
