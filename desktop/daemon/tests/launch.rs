@@ -9,7 +9,7 @@ use std::{
 use uuid::Uuid;
 use vanta_daemon::{
     platform::private_dir,
-    profiles::{Mode, Profiles, Proxy, Runtime},
+    profiles::{Mode, ProfilePreferences, Profiles, Proxy, Runtime},
 };
 
 fn binary() -> PathBuf {
@@ -87,10 +87,12 @@ fn isolated_concurrent_lifecycle_and_private_bootstrap() {
                         password: Some("fixture-secret".into()),
                     }),
                     access_token: Some("fixture-private-token".into()),
-                    fingerprint: Some(serde_json::Map::from_iter([(
-                        "fixture-private-setting".into(),
-                        true.into(),
-                    )])),
+                    fingerprint: Some(ProfilePreferences {
+                        schema_version: 1,
+                        languages: Some(vec!["fr-CA".into()]),
+                        timezone: None,
+                        webrtc_policy: None,
+                    }),
                 },
             )
             .unwrap()
@@ -103,11 +105,7 @@ fn isolated_concurrent_lifecycle_and_private_bootstrap() {
     let path = dir.path().join("profiles").join(first.to_string());
     assert!(path.join("private-config-received").exists());
     let prefs = fs::read_to_string(path.join("Default/Preferences")).unwrap();
-    for sensitive in [
-        "fixture-secret",
-        "fixture-private-token",
-        "fixture-private-setting",
-    ] {
+    for sensitive in ["fixture-secret", "fixture-private-token", "fr-CA"] {
         assert!(!prefs.contains(sensitive));
     }
     let until = Instant::now() + Duration::from_secs(1);
@@ -174,6 +172,60 @@ fn bad_launches_release_the_slot() {
     .unwrap();
     assert!(missing.start(id, Runtime::default()).is_err());
     assert!(missing.status(id).pid.is_none());
+}
+
+#[test]
+fn configured_launch_requires_kernel_acknowledgement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profiles");
+    let pool = Profiles::new(
+        root.clone(),
+        binary(),
+        Mode::Custom,
+        env!("CARGO_BIN_EXE_vanta-daemon").into(),
+    )
+    .unwrap();
+    let id = Uuid::new_v4();
+    let path = root.join(id.to_string());
+    private_dir(&path).unwrap();
+    fs::write(path.join("behavior"), "old-kernel").unwrap();
+    let runtime = Runtime {
+        fingerprint: Some(ProfilePreferences {
+            schema_version: 1,
+            languages: Some(vec!["de-DE".into()]),
+            timezone: None,
+            webrtc_policy: None,
+        }),
+        ..Runtime::default()
+    };
+    assert!(pool.start(id, runtime.clone()).is_err());
+    assert_eq!(pool.status(id).status, "stopped");
+    assert!(!path.join("vanta-first-window").exists());
+    helper_reaped(&path);
+    fs::remove_file(path.join("behavior")).unwrap();
+    fs::remove_file(path.join("helper.ready")).unwrap();
+    assert_eq!(pool.start(id, runtime).unwrap().status, "running");
+    pool.stop(id);
+}
+
+#[test]
+fn profile_settings_reject_unsupported_and_malformed_inputs() {
+    use serde_json::json;
+    for fingerprint in [
+        json!({"schema_version": 2}),
+        json!({"schema_version": 1, "languages": []}),
+        json!({"schema_version": 1, "languages": ["en-US\r\nother: injected"]}),
+        json!({"schema_version": 1, "timezone": "../etc/localtime"}),
+        json!({"schema_version": 1, "timezone": "Invalid/Missing"}),
+        json!({"schema_version": 1, "webrtc_policy": "proxy_only"}),
+        json!({"schema_version": 1, "webrtc_policy": "disabled"}),
+        json!({"schema_version": 1, "unknown": true}),
+    ] {
+        let parsed = serde_json::from_value::<Runtime>(json!({"fingerprint": fingerprint}));
+        assert!(parsed
+            .and_then(|r| r.validate().map_err(serde_json::Error::io))
+            .is_err());
+    }
 }
 #[cfg(unix)]
 #[test]

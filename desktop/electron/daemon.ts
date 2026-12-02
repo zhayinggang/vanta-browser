@@ -55,7 +55,9 @@ export async function callDaemon(directory: string, request: Request | { method:
             socket.write(JSON.stringify({ id: nonce, request, clientProof }) + "\n");
           } else {
             if (msg?.id !== nonce) throw Error("invalid request id");
-            const reply = decodeReply(msg, "profileId" in request ? request.profileId : undefined);
+            const processProfile = "profileId" in request && request.method !== "setProfileRuntime"
+              ? request.profileId : undefined;
+            const reply = decodeReply(msg, processProfile);
             resolve(request.method === "pollAccount" && reply.ok ? { ...reply, openAccount: msg.openAccount === true } : reply);
             socket.destroy();
           }

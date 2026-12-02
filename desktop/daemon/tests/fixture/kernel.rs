@@ -37,19 +37,12 @@ fn main() {
         return;
     }
     assert!(runtime.contains(id));
-    for marker in [
-        "fixture-secret",
-        "fixture-private-token",
-        "fixture-private-setting",
-    ] {
+    for marker in ["fixture-secret", "fixture-private-token", "fr-CA"] {
         assert!(!args.iter().any(|s| s.contains(marker)));
     }
     assert!(std::env::var_os("VANTA_TEST_SECRET").is_none());
     if runtime.contains("fixture-secret") {
-        assert!(
-            runtime.contains("fixture-private-token")
-                && runtime.contains("fixture-private-setting")
-        );
+        assert!(runtime.contains("fixture-private-token") && runtime.contains("fr-CA"));
         fs::write(dir.join("private-config-received"), b"ok").unwrap();
     }
     let _helper = Command::new(std::env::current_exe().unwrap())
@@ -63,7 +56,12 @@ fn main() {
     while !dir.join("helper.ready").exists() {
         thread::sleep(Duration::from_millis(5));
     }
-    println!("{{\"ready\":\"{id}\",\"pid\":{pid}}}");
+    let config = if runtime.contains("\"schema_version\":1") && mode != "old-kernel" {
+        ",\"fingerprintVersion\":1"
+    } else {
+        ""
+    };
+    println!("{{\"ready\":\"{id}\",\"pid\":{pid}{config}}}");
     io::stdout().flush().unwrap();
     println!("{{\"account\":\"{id}\",\"pid\":{pid}}}");
     io::stdout().flush().unwrap();

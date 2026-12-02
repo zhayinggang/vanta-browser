@@ -18,6 +18,7 @@ const api: DesktopApi = {
   startProfile: id => ipcRenderer.invoke("vanta:startProfile", id),
   stopProfile: id => ipcRenderer.invoke("vanta:stopProfile", id),
   profileStatus: id => ipcRenderer.invoke("vanta:profileStatus", id),
+  setProfileRuntime: (profileId, input) => ipcRenderer.invoke("vanta:setProfileRuntime", { profileId, input }),
   onOpenAccount: listener => {
     if (typeof listener !== "function") throw new TypeError("Expected an account listener");
     const notify = () => listener();

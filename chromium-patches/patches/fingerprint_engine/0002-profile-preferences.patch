@@ -1,0 +1,226 @@
+diff --git a/vanta/auth_strip/BUILD.gn b/vanta/auth_strip/BUILD.gn
+--- a/vanta/auth_strip/BUILD.gn
++++ b/vanta/auth_strip/BUILD.gn
+@@ -4,5 +4,8 @@
+     "launch_channel.cc",
+     "launch_channel.h",
+   ]
+-  deps = [ "//base" ]
++  deps = [
++    "//base",
++    "//vanta/fingerprint_engine:runtime",
++  ]
+ }
+diff --git a/vanta/auth_strip/launch_channel.cc b/vanta/auth_strip/launch_channel.cc
+--- a/vanta/auth_strip/launch_channel.cc
++++ b/vanta/auth_strip/launch_channel.cc
+@@ -10,6 +10,7 @@
+ #include "base/uuid.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "vanta/fingerprint_engine/profile_preferences.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <fcntl.h>
+@@ -28,6 +29,7 @@
+   std::string generation;
+   base::DictValue runtime;
+   bool ready = false;
++  bool has_preferences = false;
+   bool pending_account = false;
+ };
+ Channel& Get() {
+@@ -85,6 +87,9 @@
+   base::DictValue frame;
+   frame.Set(field, s.generation);
+   frame.Set("pid", static_cast<int>(base::GetCurrentProcId()));
++  if (s.has_preferences && std::string_view(field) == "ready") {
++    frame.Set("fingerprintVersion", 1);
++  }
+   auto encoded = base::WriteJson(frame);
+   if (!encoded) return false;
+   for (unsigned char byte : *encoded) {
+@@ -114,6 +119,15 @@
+       !data->FindString("generation") || *data->FindString("generation") != generation ||
+       !data->FindString("profileId") || *data->FindString("profileId") != directory_id ||
+       !data->FindDict("runtime")) return false;
++  const auto& runtime = *data->FindDict("runtime");
++  if (const auto* value = runtime.Find("fingerprint");
++      value && !value->is_none()) {
++    const auto* profile = value->GetIfDict();
++    if (!profile || !ApplyProfilePreferences(*profile, runtime.FindDict("proxy"))) {
++      return false;
++    }
++    s.has_preferences = true;
++  }
+   s.runtime = std::move(*data->FindDict("runtime"));
+   return true;
+ }
+diff --git a/vanta/fingerprint_engine/BUILD.gn b/vanta/fingerprint_engine/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/vanta/fingerprint_engine/BUILD.gn
+@@ -0,0 +1,7 @@
++source_set("runtime") {
++  sources = [
++    "profile_preferences.cc",
++    "profile_preferences.h",
++  ]
++  deps = [ "//base" ]
++}
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+new file mode 100644
+--- /dev/null
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -0,0 +1,131 @@
++#include "vanta/fingerprint_engine/profile_preferences.h"
++
++#include <algorithm>
++#include <string>
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "base/environment.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#endif
++
++namespace vanta {
++namespace {
++
++bool IsLanguageTag(std::string_view tag) {
++  if (tag.empty() || tag.size() > 35) {
++    return false;
++  }
++  const auto parts = base::SplitStringPiece(tag, "-", base::KEEP_WHITESPACE,
++                                           base::SPLIT_WANT_ALL);
++  if (parts.front().size() < 2 ||
++      !std::ranges::all_of(parts.front(),
++                           [](char c) { return base::IsAsciiAlpha(c); })) {
++    return false;
++  }
++  return std::ranges::all_of(parts, [](std::string_view part) {
++    return !part.empty() && part.size() <= 8 &&
++           std::ranges::all_of(part, [](char c) { return base::IsAsciiAlphaNumeric(c); });
++  });
++}
++
++bool SetTimeZone(const std::string& zone) {
++#if BUILDFLAG(IS_MAC)
++  if (zone.size() > 64 || (zone != "UTC" && zone.find('/') == std::string::npos)) {
++    return false;
++  }
++  for (auto part : base::SplitStringPiece(zone, "/", base::KEEP_WHITESPACE,
++                                          base::SPLIT_WANT_ALL)) {
++    if (part.empty() || !std::ranges::all_of(part, [](char c) {
++          return base::IsAsciiAlphaNumeric(c) || c == '_' || c == '+' || c == '-';
++        })) {
++      return false;
++    }
++  }
++  const auto path = base::FilePath("/usr/share/zoneinfo").AppendASCII(zone);
++  if (!base::PathExists(path) || base::DirectoryExists(path)) {
++    return false;
++  }
++  // Set the browser process's zone before ICU loads. The existing
++  // TimeZoneMonitor Mojo interface informs V8 and workers of that zone.
++  return base::Environment::Create()->SetVar("TZ", zone);
++#else
++  return false;
++#endif
++}
++
++}  // namespace
++
++bool ApplyProfilePreferences(const base::DictValue& profile,
++                             const base::DictValue* proxy) {
++  if (profile.FindInt("schema_version") != 1) {
++    return false;
++  }
++  for (const auto [name, value] : profile) {
++    if (name != "schema_version" && name != "languages" && name != "timezone" &&
++        name != "webrtc_policy") {
++      return false;
++    }
++  }
++
++  std::string accept_languages;
++  if (const auto* languages = profile.Find("languages");
++      languages && !languages->is_none()) {
++    const auto* list = languages->GetIfList();
++    if (!list || list->empty() || list->size() > 8) {
++      return false;
++    }
++    for (const auto& language : *list) {
++      const auto* text = language.GetIfString();
++      if (!text || !IsLanguageTag(*text)) {
++        return false;
++      }
++      if (!accept_languages.empty()) {
++        accept_languages += ',';
++      }
++      accept_languages += *text;
++    }
++  }
++
++  bool restrict_udp = false;
++  if (const auto* policy = profile.Find("webrtc_policy");
++      policy && !policy->is_none()) {
++    const auto* mode = policy->GetIfString();
++    if (!mode || (*mode != "default" && *mode != "proxy_only")) {
++      return false;
++    }
++    restrict_udp = *mode == "proxy_only";
++    if (restrict_udp && !proxy) {
++      return false;
++    }
++  }
++  if (const auto* timezone = profile.Find("timezone");
++      timezone && !timezone->is_none()) {
++    const auto* zone = timezone->GetIfString();
++    if (!zone || !SetTimeZone(*zone)) {
++      return false;
++    }
++  }
++
++  auto* command_line = base::CommandLine::ForCurrentProcess();
++  // Use ChromeCommandLinePrefStore to feed the existing profile language and
++  // WebRTC preferences into renderer initialization and NetworkContextParams.
++  // Only these public preferences are projected from the inherited snapshot.
++  if (!accept_languages.empty()) {
++    command_line->AppendSwitchASCII("accept-lang", accept_languages);
++  }
++  if (restrict_udp) {
++    command_line->AppendSwitchASCII("webrtc-ip-handling-policy",
++                                    "disable_non_proxied_udp");
++  }
++  return true;
++}
++
++}  // namespace vanta
+diff --git a/vanta/fingerprint_engine/profile_preferences.h b/vanta/fingerprint_engine/profile_preferences.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/fingerprint_engine/profile_preferences.h
+@@ -0,0 +1,15 @@
++#ifndef VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_
++#define VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_
++
++namespace base {
++class DictValue;
++}
++namespace vanta {
++
++// Called in the browser before profiles, child processes and ICU start.
++// Returns false for an unsupported or malformed snapshot.
++bool ApplyProfilePreferences(const base::DictValue& profile,
++                             const base::DictValue* proxy);
++
++}  // namespace vanta
++#endif  // VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_

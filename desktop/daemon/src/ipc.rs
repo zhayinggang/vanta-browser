@@ -1,11 +1,11 @@
 use crate::{
     credentials::Vault,
     platform,
-    profiles::{Profiles, Runtime},
+    profiles::{ProfilePreferences, Profiles, Proxy, Runtime},
     sdk::{Login, Sdk},
 };
 use hmac::{Hmac, Mac};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 #[cfg(unix)]
@@ -57,13 +57,55 @@ async fn send<S: AsyncWrite + Unpin>(s: &mut S, v: &Value) -> io::Result<()> {
 enum Request {
     State,
     PollAccount,
-    Login { input: Login },
-    Logout { clear_local_data: bool },
-    RequestOtp { target: String },
+    Login {
+        input: Login,
+    },
+    Logout {
+        clear_local_data: bool,
+    },
+    RequestOtp {
+        target: String,
+    },
     SyncNow,
-    StartProfile { profile_id: Uuid },
-    StopProfile { profile_id: Uuid },
-    ProfileStatus { profile_id: Uuid },
+    StartProfile {
+        profile_id: Uuid,
+    },
+    StopProfile {
+        profile_id: Uuid,
+    },
+    ProfileStatus {
+        profile_id: Uuid,
+    },
+    SetProfileRuntime {
+        profile_id: Uuid,
+        input: RuntimeInput,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeInput {
+    fingerprint: Option<ProfilePreferences>,
+    proxy: Option<Proxy>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAccessToken {
+    access_token: Option<String>,
+}
+
+fn read_runtime<T: Default + DeserializeOwned>(
+    vault: &Vault,
+    key: &str,
+) -> Result<T, &'static str> {
+    match vault
+        .get_secret(key.to_owned())
+        .map_err(|_| "unavailable")?
+    {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| "invalid_argument"),
+        None => Ok(T::default()),
+    }
 }
 pub struct Host {
     pub sdk: Sdk,
@@ -92,6 +134,27 @@ impl Host {
                     Err(SdkError::NotReady)
                 }
             }
+            Request::SetProfileRuntime { profile_id, input } => {
+                if profile_id.is_nil() {
+                    return Err("invalid_argument");
+                }
+                let vault = self.vault.clone();
+                tokio::task::spawn_blocking(move || {
+                    let key = format!("local-profile/{profile_id}");
+                    let stored: StoredAccessToken = read_runtime(&vault, &key)?;
+                    let runtime = Runtime {
+                        fingerprint: input.fingerprint,
+                        proxy: input.proxy,
+                        access_token: stored.access_token,
+                    };
+                    runtime.validate().map_err(|_| "invalid_argument")?;
+                    let bytes = serde_json::to_vec(&runtime).map_err(|_| "invalid_argument")?;
+                    vault.set_secret(key, bytes).map_err(|_| "unavailable")
+                })
+                .await
+                .map_err(|_| "unavailable")??;
+                Ok(())
+            }
             Request::StartProfile { profile_id }
             | Request::StopProfile { profile_id }
             | Request::ProfileStatus { profile_id } => {
@@ -103,15 +166,8 @@ impl Host {
                 process = Some(
                     tokio::task::spawn_blocking(move || match req {
                         Request::StartProfile { .. } => {
-                            let bytes = vault
-                                .get_secret(format!("local-profile/{profile_id}"))
-                                .map_err(|_| "unavailable")?;
-                            let runtime: Runtime = match bytes {
-                                None => Runtime::default(),
-                                Some(b) => {
-                                    serde_json::from_slice(&b).map_err(|_| "invalid_argument")?
-                                }
-                            };
+                            let runtime =
+                                read_runtime(&vault, &format!("local-profile/{profile_id}"))?;
                             profiles.start(profile_id, runtime).map_err(|e| {
                                 if e.kind() == io::ErrorKind::InvalidInput {
                                     "invalid_argument"

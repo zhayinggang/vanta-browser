@@ -1,4 +1,4 @@
-import type { Failure, LoginInput, ProfileProcess, ProfileSummary, Reply, Snapshot, SyncState } from "./contracts";
+import type { Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary, Reply, Request, Snapshot, SyncState } from "./contracts";
 
 function record(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
@@ -25,6 +25,42 @@ function sync(v: unknown): v is SyncState {
 export function profileId(v: unknown): string | undefined {
   if (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)
       && v !== "00000000-0000-0000-0000-000000000000") return v.toLowerCase();
+}
+function fields(v: unknown, allowed: string[]): v is Record<string, unknown> {
+  return record(v) && !Array.isArray(v) && Object.keys(v).every(key => allowed.includes(key));
+}
+function runtimePreferences(v: unknown): ProfilePreferences | undefined {
+  if (!fields(v, ["schema_version", "languages", "timezone", "webrtc_policy"]) ||
+      v.schema_version !== 1) return;
+  const { languages, timezone, webrtc_policy } = v;
+  if (languages != null && (!Array.isArray(languages) || languages.length < 1 || languages.length > 8 ||
+      !languages.every(tag => typeof tag === "string" && tag.length <= 35 && /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(tag)))) return;
+  if (timezone != null && (typeof timezone !== "string" || timezone.length > 64 ||
+      !/^(?:UTC|[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)+)$/.test(timezone))) return;
+  if (webrtc_policy != null && webrtc_policy !== "default" && webrtc_policy !== "proxy_only") return;
+  return { schema_version: 1, languages, timezone, webrtc_policy };
+}
+function proxyConfig(v: unknown): ProfileProxy | undefined {
+  if (!fields(v, ["scheme", "host", "port", "username", "password"])) return;
+  const { scheme, host, port, username, password } = v;
+  if ((scheme !== "http" && scheme !== "https" && scheme !== "socks5") ||
+      typeof host !== "string" || host.length < 1 || host.length > 253 ||
+      typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return;
+  if ((username == null) !== (password == null) ||
+      (username != null && (typeof username !== "string" || username.length > 1024)) ||
+      (password != null && (typeof password !== "string" || password.length > 1024)) ||
+      (scheme === "socks5" && username != null)) return;
+  return { scheme, host, port, username, password };
+}
+export function runtimeRequest(v: unknown): Request | undefined {
+  if (!fields(v, ["profileId", "input"])) return;
+  const id = profileId(v.profileId);
+  if (!id || !fields(v.input, ["fingerprint", "proxy"])) return;
+  const fingerprint = v.input.fingerprint == null ? null : runtimePreferences(v.input.fingerprint);
+  const proxy = v.input.proxy == null ? null : proxyConfig(v.input.proxy);
+  if (fingerprint === undefined || proxy === undefined ||
+      (fingerprint?.webrtc_policy === "proxy_only" && proxy === null)) return;
+  return { method: "setProfileRuntime", profileId: id, input: { fingerprint, proxy } };
 }
 function processInfo(v: unknown, expected: string): ProfileProcess {
   if (!record(v) || v.profileId !== expected) throw Error("unexpected profile");

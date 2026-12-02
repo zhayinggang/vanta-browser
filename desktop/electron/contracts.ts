@@ -17,9 +17,30 @@ export interface Snapshot {
 export type LoginInput =
   | { method: "password"; account: string; password: string }
   | { method: "otp"; target: string; code: string };
+export interface ProfilePreferences {
+  schema_version: 1;
+  languages?: string[] | null;
+  /** A supported macOS IANA time zone, such as Asia/Tokyo. */
+  timezone?: string | null;
+  /** proxy_only requires a proxy and disables non-proxied UDP. */
+  webrtc_policy?: "default" | "proxy_only" | null;
+}
+export interface ProfileProxy {
+  scheme: "http" | "https" | "socks5";
+  host: string;
+  port: number;
+  username?: string | null;
+  password?: string | null;
+}
+/** Replace local fingerprint and proxy settings at the next launch. Omitted fields are cleared. */
+export interface ProfileRuntimeInput {
+  fingerprint?: ProfilePreferences | null;
+  proxy?: ProfileProxy | null;
+}
 export type Request =
   | { method: "state" | "syncNow" }
   | { method: "startProfile" | "stopProfile" | "profileStatus"; profileId: string }
+  | { method: "setProfileRuntime"; profileId: string; input: ProfileRuntimeInput }
   | { method: "login"; input: LoginInput }
   | { method: "requestOtp"; target: string }
   | { method: "logout"; clearLocalData: boolean };
@@ -43,5 +64,6 @@ export interface DesktopApi {
   startProfile(profileId: string): Promise<ProcessReply>;
   stopProfile(profileId: string): Promise<ProcessReply>;
   profileStatus(profileId: string): Promise<ProcessReply>;
+  setProfileRuntime(profileId: string, input: ProfileRuntimeInput): Promise<Reply>;
   onOpenAccount(listener: () => void): () => void;
 }

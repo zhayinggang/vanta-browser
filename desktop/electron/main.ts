@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { callDaemon } from "./daemon";
-import { loginInput, profileId } from "./protocol";
+import { loginInput, profileId, runtimeRequest } from "./protocol";
 import type { Reply, Request } from "./contracts";
 
 const page = join(__dirname, "../dist/index.html");
@@ -51,6 +51,7 @@ const commands: Record<Request["method"], (value: unknown) => Request | undefine
   startProfile: processRequest("startProfile"),
   stopProfile: processRequest("stopProfile"),
   profileStatus: processRequest("profileStatus"),
+  setProfileRuntime: runtimeRequest,
   state: () => ({ method: "state" }),
   syncNow: () => ({ method: "syncNow" }),
   login: value => {

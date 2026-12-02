@@ -200,11 +200,12 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。macOS x64、Windows x64/arm64 原生构建与验收待办。
   - 2026-12-02 产物　`src/out/vanta-macos-arm64/Chromium.app`（相对于 Chromium checkout），Info.plist 版本 `159.0.8154.34`，可执行文件为 Mach-O arm64。
 
-- [ ] **T-402 接入按环境的内核配置**
+- [/] **T-402 接入按环境的内核配置**
   - 前置依赖　T-401、T-302
-  - 涉及文件　`chromium-patches/patches/fingerprint_engine/series`、`chromium-patches/tests/profile_matrix.py`
+  - 涉及文件　`chromium-patches/patches/fingerprint_engine/series`、`chromium-patches/tests/profile_matrix.py`、`desktop/daemon/src/{profiles,ipc}.rs`、`desktop/electron/contracts.ts`
   - 验收标准　按 PRD §3.2 和 ADD §3.2 核验全部维度、真实设备模板与移动/桌面一致性，覆盖网络、Worker、媒体和跨环境零共享。
   - 自动验证　`python3 chromium-patches/tests/profile_matrix.py`
+  - 当前进展　macOS arm64 复用热构建通过，私有运行时接通语言、时区和 WebRTC 非代理 UDP 限制。双环境存储、设备盐值隔离和保存后重启生效已实测。Worker 两类 HTTP 请求缺少 `Sec-CH-UA`，完整矩阵仍失败。其余七维验收项见进展记录。T-401 的其他架构验收仍待进行。
 
 - [ ] **T-403 挂接书签观察者与远程应用**
   - 前置依赖　T-401、T-203

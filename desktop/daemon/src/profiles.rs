@@ -20,9 +20,26 @@ pub const MAX_RUNTIME: usize = 64 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Runtime {
     pub proxy: Option<Proxy>,
-    pub fingerprint: Option<serde_json::Map<String, Value>>,
+    pub fingerprint: Option<ProfilePreferences>,
     pub access_token: Option<String>,
 }
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePreferences {
+    pub schema_version: u32,
+    pub languages: Option<Vec<String>>,
+    pub timezone: Option<String>,
+    pub webrtc_policy: Option<WebRtcPolicy>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebRtcPolicy {
+    Default,
+    ProxyOnly,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proxy {
@@ -35,6 +52,30 @@ pub struct Proxy {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "invalid profile configuration")
 }
+
+fn language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    parts.next().is_some_and(|primary| {
+        (2..=8).contains(&primary.len()) && primary.bytes().all(|c| c.is_ascii_alphabetic())
+    }) && tag.len() <= 35
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+fn supported_timezone(zone: &str) -> bool {
+    cfg!(target_os = "macos")
+        && (zone == "UTC" || zone.contains('/'))
+        && zone.len() <= 64
+        && zone.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-'))
+        })
+        && Path::new("/usr/share/zoneinfo").join(zone).is_file()
+}
+
 impl Runtime {
     pub fn validate(&self) -> io::Result<()> {
         if serde_json::to_vec(self)?.len() > MAX_RUNTIME {
@@ -62,6 +103,21 @@ impl Runtime {
                     io::ErrorKind::Unsupported,
                     "kernel lacks SOCKS5 password negotiation",
                 ));
+            }
+        }
+        if let Some(config) = &self.fingerprint {
+            if config.schema_version != 1
+                || config.languages.as_ref().is_some_and(|tags| {
+                    tags.is_empty() || tags.len() > 8 || !tags.iter().all(|tag| language_tag(tag))
+                })
+                || config
+                    .timezone
+                    .as_ref()
+                    .is_some_and(|zone| !supported_timezone(zone))
+                || matches!(config.webrtc_policy, Some(WebRtcPolicy::ProxyOnly))
+                    && self.proxy.is_none()
+            {
+                return Err(invalid());
             }
         }
         Ok(())
@@ -399,13 +455,18 @@ fn bootstrap(
     if hello != json!({"hello": launch, "pid":pid}) {
         return Err(crate::platform::denied());
     }
+    let configured = runtime.fingerprint.is_some();
     serde_json::to_writer(
         &mut input,
         &json!({"version":1,"profileId":id,"generation":generation,"runtime":runtime}),
     )?;
     input.write_all(b"\n")?;
     drop(input);
-    if frame(reader)? != json!({"ready":launch,"pid":pid}) {
+    let mut expected = json!({"ready":launch,"pid":pid});
+    if configured {
+        expected["fingerprintVersion"] = json!(1);
+    }
+    if frame(reader)? != expected {
         return Err(crate::platform::denied());
     }
     Ok(())

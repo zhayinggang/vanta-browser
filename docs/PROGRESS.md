@@ -180,3 +180,40 @@ py -3 "%VANTA_REPO%\chromium-patches\tests\desktop_build.py" --suite account --s
 ## 2026-12-02 · 提交前复核
 
 保留 T-101、T-302 的原验收记录和 T-301、T-401 的进行中状态。原型和宿主诊断记录留在本地。复跑 `make check`、`make test-db`、桌面 daemon 的 `cargo fmt --check` 与锁定依赖测试、`node --test desktop/electron/tests/process.test.cjs` 均通过。系统钥匙串用例在允许访问钥匙串的宿主环境通过。下一项后端任务为 T-102，浏览器继续 T-401 的其余原生平台验收。
+
+## 2026-12-02 · T-402 私有运行时配置和 macOS arm64 矩阵
+
+按用户指定的优先级将 T-402 标记为 `[/]`。核对 PRD §3.2、ADD §3.2 与补丁指南，沿用 `159.0.8154.34` 和固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac`。新版五个补丁在临时 Git 索引预检，再应用于仓库外的原 checkout。使用原有 `out/vanta-macos-arm64` 执行 `gn gen --fail-on-unused-args` 和 `autoninja ... chrome`，两项通过，端到端构建命令用时 119.60 秒。本轮只构建 arm64，产物仍在该输出目录下的 `Chromium.app`。构建后宿主可用空间 32.26 GB（30.05 GiB）。
+
+### 运行时契约
+
+`window.vanta.setProfileRuntime(profileId, input)` 通过管理窗口已授权的主帧写入本地配置，返回既有 `Promise<Reply>`。保存成功后，下次创建浏览器进程时生效。测试确认活动环境的 PID、generation 和有效配置在保存时保持稳定，重启后读取新配置且保留原目录的数据。未提供或显式置空的 `fingerprint` 与 `proxy` 会清除对应设置。返回值仅含状态或标准错误，参数中禁止传入 `accessToken`，凭据库已有的内部令牌随保存保留。
+
+~~~ts
+await window.vanta.setProfileRuntime(id, {
+  fingerprint: {
+    schema_version: 1,
+    languages: ["zh-CN", "en"],
+    timezone: "Asia/Shanghai",
+    webrtc_policy: "default",
+  },
+  proxy: null,
+})
+~~~
+
+- `languages` 接受 1–8 个语言标签，`timezone` 目前须为本机 macOS 区域数据库中的 IANA 名称。代理接受 `{ scheme, host, port, username?, password? }`，HTTP(S) 可同时提供账密。`proxy_only` 需要代理，当前将 Chromium 的 WebRTC 策略设为 `disable_non_proxied_udp`。
+- Daemon 通过系统凭据库保存原始配置，在认证过的继承管道将快照交给 Browser。Browser 用原生语言设置进入渲染偏好和 NetworkContext 的 Mojo 路径，时区在 Browser 启动时设置进程 `TZ`，现有 TimeZoneMonitor 继续向渲染进程通知。运行时版本确认只在已解析的配置上附带。缺少该确认的旧内核会启动失败并回收进程，未配置指纹的现有启动保持兼容。
+- `invalid_argument` 用于版本、字段、取值或代理组合无效，`unavailable` 用于凭据库、Daemon 或内核不可用。配置内容和代理账密不出现在 IPC 应答、Daemon 的启动参数或验收日志。
+
+### 实测结果和遗留
+
+| 验证 | 结果 |
+| --- | --- |
+| `python3 -m unittest discover -s chromium-patches/tests -v`、`make test-patches` | 10 项通过。对固定提交的现有上游文件另做实源预检。 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml`、同路径 `cargo fmt --check` 和 `cargo build --locked` | 6 项通过，包括非法输入、旧内核未确认后的进程回收和恢复、私管道和真实钥匙串。 |
+| `make test-desktop`、`node --test desktop/electron/tests/process.test.cjs` | TypeScript 和 Vite 构建通过，3 项桌面协议测试和 4 项进程/运行时协议测试通过。 |
+| `node --test --test-concurrency=1 chromium-patches/tests/account_network.cjs desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs` | 使用新内核的三项 T-401 自动回归通过，覆盖账号请求观测、双代理与回收、Electron 首次引导和内部账号 URL。 |
+| `python3 chromium-patches/tests/profile_matrix.py` | 真实定制内核、Daemon 与两个可见窗口。22.24 秒，退出码 1。语言、时区及夏令时偏移在主文档、跨站 iframe 和 Worker 一致。主文档、子帧的原生 UA-CH 与 HTTP 请求一致，Worker 的脚本请求和自身 fetch 均缺少 `Sec-CH-UA`，完整一致性验收未通过。 |
+| 同一矩阵的隔离检查 | 两环境的目录、PID、Cookie（含 HTTP 请求）、LocalStorage、IndexedDB、CacheStorage、HTTP 缓存和原生媒体设备盐值彼此独立。主文档和子帧的普通启动均报告 `navigator.webdriver=false`。默认路由对照发出了 STUN/TURN UDP，限制环境在这两个本机端点未发包或报告候选。重启生效与拒绝无效版本实测通过。 |
+
+下一项仍为 **T-402**。当前 WebRTC 证据限于回环 UDP，对 TCP TURN、真实网络与内核级禁用仍需验收。新的 P2P 和 Worker 接入点需要相应的上游摘要与离线测试夹具，扩充这些文件的授权待确认。原生设备盐值和未授权设备标签已核验，虚拟设备列表、字体白名单、定位、图形和音频的模板微扰、可配置屏幕与硬件属性、真实设备模板库及移动端一致性均未完成。保留 Chromium 的标准自动化标记。T-401 的多架构后续仍保持 `[/]`。
