@@ -22,3 +22,161 @@
 ### 接续
 
 首个无阻塞任务为 **T-101 接入 PostgreSQL 用户仓储及注册**。下一位执行者从数据库唯一约束、一次性验证码验证器和 Argon2id 注册测试开始。Phase 1 接入真实云端服务，Phase 2 接入 SDK 传输和完整异步 C ABI，Phase 3 提供生产守护进程和系统安全库。完整 Chromium Stable 构建、跨设备 2 秒同步、10 窗口 24 小时、MV3 兼容和移动安装包均在对应平台任务验收。
+
+## 2026-12-02 · T-101 接入 PostgreSQL 用户仓储及注册
+
+`POST /api/v1/auth/register` 已接入 Gin 和 PostgreSQL 16。邮箱统一转为小写，手机号采用 E.164。数据库在事务中执行插入，由既有唯一索引裁决并发冲突。提交成功才返回 201 和用户 ID。密码使用独立的 16 字节随机盐和 Argon2id（64 MiB、3 轮、4 路、32 字节摘要），以 PHC 格式保存。仅验证码注册时，密码列为 SQL NULL。
+
+注册使用可注入的一次性验证器。Redis 7 先校验与注册用途及规范化目标绑定的验证码，插入成功后原子消费同一次签发。唯一约束冲突会保留有效验证码。验证码在两步之间被重发、过期或用尽时，事务回滚。若 Redis 已消费而数据库提交失败或提交回执丢失，原验证码保持已消费。客户端可使用新验证码重试，已提交的账号受唯一索引保护。
+
+服务读取 `VANTA_DATABASE_URL`、`VANTA_REDIS_ADDR` 和 `VANTA_OTP_HMAC_KEY` 接入注册。后者是 32 字节随机密钥的标准 Base64 编码，各服务实例共用。Redis 的目标键和验证码摘要使用带用途的 HMAC-SHA-256。请求体、密码和验证码不写入注册日志，依赖异常对外返回固定错误消息。
+
+| 本机实测命令 | 结果 |
+| --- | --- |
+| `make test-db` | 通过。独立 PostgreSQL 16、Redis 7 容器完成迁移、约束检查及带竞态检测的集成测试。邮箱和手机号各 12 个已通过验证码预检的并发请求，均为 1 个成功、11 个冲突，各落库 1 行。覆盖验证码重放、重发、到期、猜错次数耗尽、取消请求和延迟至提交时触发的数据库错误。测试容器已清理。 |
+| `cd server && go vet ./... && go test -race ./internal/auth/... && go test ./...` | 全部通过。覆盖注册参数、响应脱敏、Argon2id 独立盐和摘要复算、错误码、回滚、启动配置及现有后端回归测试。 |
+| `cd server && go test ./internal/auth/... && go build ./...`、`make test-contracts`（仓库根目录） | 通过。Go 后端构建成功，OpenAPI 与 Gin 路由匹配，SQL 设计与迁移逐字节一致。 |
+
+下一项可领取 **T-102 接入邮箱/短信验证码与登录签发**。签发端应复用 `normalizeTarget` 和注册验证码的 HMAC 约定，每次重发以新签发 ID 原子写入摘要、剩余尝试次数和 TTL。验证码投递、发送限流及登录令牌签发由 T-102 完成。
+
+## 2026-12-02 · T-301、T-302、T-401 桌面浏览器主链路
+
+**T-302 已完成本地调度验收。T-301、T-401 进行中。** 本轮按用户指定的顺序先接入本地环境。使用者可直接创建本地 UUID，在云服务离线时打开独立浏览器。云端环境配置仍由 T-104 提供。前端页面、原型和 Go 服务由原负责人继续维护。
+
+### 本地进程与私有通信
+
+- macOS 在当前用户所有的 `0700` 目录下监听 `0600` Unix socket，核对对端 UID。Windows 使用仅授予当前 SID 的受保护 DACL、拒绝远程客户端的 Named Pipe，并核对连接进程的令牌 SID。每次 daemon 启动生成新的 32 字节私有密钥。进程操作以每连接挑战、双方 HMAC 和请求 ID 验证身份，重放旧连接的证明会被拒绝。
+- 每个 UUID 独占 `VANTA_IPC_DIR/local-profiles/<uuid>`、原子更新的浏览器偏好和一组进程。同一环境并发启动返回同一 PID 和启动代数。macOS 在启动内核前创建带私有存活管道的进程组监护程序，Windows 将挂起的子进程加入关闭句柄即终止的 Job 后再恢复主线程。正常停止先给浏览器时间写回数据。异常退出会释放运行状态，可以用同一 UUID 重启。
+- 本机 Chrome 的 `stock` 模式支持直连或无账密代理。公开的代理协议、主机与端口保存在该环境的 Preferences。`custom` 模式以实际子进程 PID、启动代数和私有管道绑定启动请求，下发环境 UUID、访问令牌、指纹配置与代理凭据。补丁中的 Browser 进程会用数据目录复核 UUID。Electron 渲染层只接收公开的进程状态，启动命令行仅含目录、必要参数和非敏感标识。HTTP(S) 代理认证接入点限定到该环境的指定代理挑战。带账密的 SOCKS5 目前会明确拒绝，仍需内核网络层接入及实测。指纹配置的实际应用由 T-402 验收。
+- 可信宿主可向 `vanta-daemon set-runtime <uuid>` 的标准输入提供 UTF-8 JSON，字段为 `proxy`、`fingerprint`、`accessToken`。其中 `proxy` 支持 `scheme/host/port/username/password`。配置进入 macOS Keychain 或 Windows 当前用户 DPAPI，加密配置保存在 Windows 私有目录。`clear-runtime <uuid>` 删除该条配置。配置在下一次启动时生效。
+
+### 实测与遗留项
+
+| 命令 | 实测结果 |
+| --- | --- |
+| `cargo test --manifest-path desktop/daemon/Cargo.toml`，另跑 `cargo test --manifest-path desktop/daemon/Cargo.toml --test launch` | macOS 全部通过。1 项真实 Keychain 写读删，3 项调度测试覆盖同环境并发、不同环境隔离、私管道配置、错误 PID/代数、启动失败、后代回收、重启及目录权限。 |
+| `make test-desktop`、`cd desktop && pnpm test && node --test electron/tests/process.test.cjs` | 类型检查、生产构建、3 项原协议测试和 3 项新增契约测试全部通过。新增用例覆盖启停结果、响应所属环境、脱敏，以及早到的账号事件和取消订阅。 |
+| 在 `desktop` 设置 `VANTA_BROWSER_BIN` 后执行 `node --test --test-concurrency=1 electron/tests/live-browser.cjs electron/tests/live-shell.cjs` | 两项图形联调通过。macOS、Chrome 158.0.8127.38，每轮使用两个全新目录。从 Electron IPC 请求到对应 PID 的窗口可见，两轮分别为 **1011 / 632 ms** 和 **2586 / 678 ms**。两个回环 HTTP 代理各自收到本环境的请求。正常停止、强制结束浏览器、强制结束 daemon 后，所观察的进程组和后代均退出。缺少证明或重放旧证明的请求被拒绝。真实 Electron 页面经 preload、主进程和自动启动的 daemon 完成启停，应用退出后 daemon 结束。 |
+| `cargo build --locked --manifest-path desktop/daemon/Cargo.toml --target x86_64-pc-windows-gnullvm`，同目标执行 `cargo test --no-run` | 搭配 LLVM-MinGW 产出 PE32+ x64 守护进程和测试程序。Windows 原生会话仍需实测两个不同 SID 的访问边界、DPAPI、Job 和窗口启动。 |
+| `python3 -m unittest discover -s chromium-patches/tests -v` | 8 项通过，覆盖补丁应用及失败原子性、已有修改保护、GN 模板、账号入口和缺少完整源码的构建失败分支。 |
+| `python3 chromium-patches/tests/desktop_build.py --suite account --preflight --source-slice <固定提交原文件目录>` | 按 SHA-256 校验 9 个上游原文件和 `chrome/VERSION` 后，在临时 checkout 中实际预检并应用四个补丁。桌面模板覆盖 macOS / Windows 各 x64、arm64。 |
+| `python3 chromium-patches/tests/desktop_build.py --suite account` | 退出码 1。当前缺少含 `.gclient`、`src/DEPS` 的完整 checkout，PATH 中也没有 `gclient`、`gn`、`autoninja`。尚无本项目定制 Chromium 可执行文件，四个原生构建目标及新旧环境的账号入口、后台连接均待验证。 |
+
+T-301 的登录和退出调用现有 Rust SDK。验证码签发接口与登录、刷新、吊销的真实传输仍依赖 T-102、T-103、T-202、T-206。当前 SDK 未就绪会返回 `unavailable`。本地环境可在云账号退出状态下启动。
+
+### 启动与前端联调
+
+从仓库根目录执行以下命令。需要 Rust 1.100+、桌面依赖和已登录的图形会话。若 daemon 已单独运行，管理端复用同一个 `VANTA_IPC_DIR`。默认使用当前用户的 Vanta 应用数据目录下的 `ipc`。
+
+~~~sh
+cargo build --locked --manifest-path desktop/daemon/Cargo.toml
+export VANTA_BROWSER_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+export VANTA_BROWSER_MODE=stock
+pnpm --dir desktop build
+pnpm --dir desktop start
+~~~
+
+Windows 可将 `VANTA_BROWSER_BIN` 指向本机 `chrome.exe` 的绝对路径。定制构建使用 `VANTA_BROWSER_MODE=custom`（默认），可直接指定新编译内核的绝对路径。打包默认位置相对于 daemon 为 `kernel/Chromium.app/Contents/MacOS/Chromium` 或 `kernel/chrome.exe`。`VANTA_DAEMON_BIN` 可指向宿主使用的 daemon 绝对路径。
+
+以下调用可直接在管理页的开发者工具运行。页面应为同一个环境保存并复用 UUID。运行中重复启动和已停止时重复停止均为幂等操作。
+
+~~~js
+const id = crypto.randomUUID()
+const started = await window.vanta.startProfile(id)
+const current = await window.vanta.profileStatus(id)
+const stopped = await window.vanta.stopProfile(id)
+~~~
+
+- 三个方法均返回 `Promise<ProcessReply>`。成功包含 `{ ok: true, state, process }`。`process` 只有 `profileId/status/pid/generation/readyMs`。`running` 表示窗口已就绪，`readyMs` 是 daemon 侧耗时。`stopped` 时后三个字段为 `null`。失败沿用 `{ ok: false, error }`，非法 UUID 返回 `invalid_argument`，守护进程或内核不可用返回 `unavailable`。
+- 页面用 `const unsubscribe = window.vanta.onOpenAccount(openAccountPage)` 接收定制内核账户入口事件，在组件卸载时调用 `unsubscribe()`。主进程唤起管理窗口，页面负责打开账户视图。原有 `state/login/requestOtp/logout/syncNow` 契约继续可用。
+
+### T-401 构建接续
+
+共用 Stable **159.0.8154.34**，固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac`。桌面补丁接入浏览器级 Google 登录与同步开关、头像、首次引导、设置、`chrome://account/` 和窗口就绪通知。下次浏览器会话优先继续 **T-401**。需要有足够空间的专用 checkout、能访问上游依赖的网络，以及相应平台的编译工具。macOS 需要 Xcode 和 macOS SDK，Windows 需要含 x64/ARM64 组件的 Visual Studio C++ 与 Windows SDK。[固定提交](https://chromium.googlesource.com/chromium/src/+/4deb883708d3d25100c5aac2148aafc95dae95ac) · [macOS 上游构建说明](https://chromium.googlesource.com/chromium/src/+/main/docs/mac_build_instructions.md) · [Windows 上游构建说明](https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md)
+
+macOS 示例从本项目根目录开始。将外部构建路径替换为本机路径。构建脚本按该平台依次执行两个架构的 `gn gen ... --fail-on-unused-args` 和 `autoninja -C ... chrome`。
+
+~~~sh
+vanta_repo="$PWD"
+mkdir -p /path/to/vanta-build
+cd /path/to/vanta-build
+git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+export PATH="$PWD/depot_tools:$PATH"
+mkdir chromium && cd chromium
+fetch --no-history chromium
+python3 "$vanta_repo/chromium-patches/scripts/sync.py" "$PWD/src"
+python3 "$vanta_repo/chromium-patches/tests/desktop_build.py" --suite account --src "$PWD/src"
+~~~
+
+Windows 在原生 `cmd.exe` 中，从已配置 Visual Studio 的构建机执行。以下目录均为示例。
+
+~~~bat
+set "VANTA_REPO=C:\work\vanta-browser"
+mkdir C:\vanta-build
+cd /d C:\vanta-build
+git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+set "PATH=C:\vanta-build\depot_tools;%PATH%"
+set "DEPOT_TOOLS_WIN_TOOLCHAIN=0"
+mkdir chromium && cd chromium
+fetch --no-history chromium
+py -3 "%VANTA_REPO%\chromium-patches\scripts\sync.py" "%CD%\src"
+py -3 "%VANTA_REPO%\chromium-patches\tests\desktop_build.py" --suite account --src "%CD%\src"
+~~~
+
+产物目录为 `src/out/vanta-{macos,windows}-{arm64,x64}`。用对应产物和 `custom` 模式复测冷启动、私有握手、HTTP(S) 代理挑战以及头像、首启、设置、内部账号 URL 打开管理端的行为。T-401 验收后，浏览器主线下一项为 **T-402**。
+
+## 2026-12-02 · T-401 仓库外 macOS arm64 构建
+
+在具备足够空间的仓库外工作区验证了 Xcode 27.2、macOS SDK 27.2 和固定提交的上游 HTTPS 访问。
+
+已从 Chromium 官方仓库克隆 depot_tools。首轮 `fetch --no-history chromium` 用时 8 分 19 秒，主仓库成功检出，LiteRT checkout 因 PATH 中缺少 `git-lfs` 退出。恢复时通过进程 PATH 使用 GitHub Desktop 自带的 Git LFS，复用干净的源码根目录及已下载的依赖，并让 `sync.py` 在浅克隆上继续传递 `--no-history`。
+
+已核对官方标签、实际 `src` 的 HEAD 和 `chrome/VERSION`，均对应 `159.0.8154.34` / `4deb883708d3d25100c5aac2148aafc95dae95ac`。gclient 对既有浅克隆仍会先取所有分支。同步脚本现在先用 `git fetch --depth=1 --no-tags --no-recurse-submodules origin <SHA>` 补齐已有浅仓库所缺的固定提交，随后交给 gclient 检出。首次抓取的 161 版有两个在 159 已消失或改名的依赖，其 HEAD 和干净状态经核对后原样保存在仓库外工作区。
+
+首次固定版本依赖同步到 `generate_location_tags.py` 时，内嵌 depot_tools 无法下载 CIPD 客户端。外层官方客户端与内嵌工具要求的 mac-arm64 SHA-256 完全一致，使用进程变量 `CUSTOM_CIPD_CLIENT` 复用该客户端。LiteRT 已正常检出 DEPS 指定的 `38461529489d6cfb20b152694f05c41d9a566d3e`，其 23 个 LFS 二进制均已按上游指针逐个核对 SHA-256。
+
+重试 `python3 chromium-patches/scripts/sync.py "$CHROMIUM_SRC"` 成功，耗时 60.36 秒，包含全部官方 hooks 和 4 个补丁的预检。`python3 -m unittest discover -s chromium-patches/tests -v` 的 10 项测试通过。对固定提交 10 个上游原文件另做了摘要和补丁预检。`python3 chromium-patches/tests/desktop_build.py --suite account --cpu arm64 --src "$CHROMIUM_SRC"` 已在完整源码上应用队列，`gn gen --fail-on-unused-args` 用时 10.617 秒，生成 37,447 个目标。`autoninja -C out/vanta-macos-arm64 chrome` 已进入本机编译。
+
+首轮编译脚本用时 157.63 秒，Ninja 完成 910 步，在 ANGLE 的 `.metal` → `.air` 步骤报告 Xcode 缺少 Metal Toolchain。命令行下载和导出均收到 Apple 组件目录 HTTP 401。用户通过 Xcode 安装后，`xcodebuild -showComponent MetalToolchain -json` 返回 `27B47`、`installed`，且 `xcrun --sdk macosx metal --version` 返回 `32023.922`。并行排查中，Chromium Clang 对私管道实现检出 `FILE*` 成员和 `fputs` 两个错误。已改用 `base::ScopedFILE` 持有流，并按字节写入有界 JSON 帧。`autoninja -C out/vanta-macos-arm64 obj/vanta/auth_strip/host/launch_channel.o` 增量通过，`file` 确认为 Mach-O arm64，补丁单测 10/10 通过。完整构建沿用原输出目录续编。
+
+ANGLE 的 `.air`、`.metallib` 和嵌入头文件均编译成功。第二轮完成 51,865 步（Ninja 6 小时 21 分 33 秒，整个构建命令 23,890.03 秒），在 `AccountConsistencyModeManager::IsDiceSignInAllowed` 遇到 `-Werror,-Wunreachable-code`。改用编译期平台分支，macOS 和 Windows 直接禁用浏览器级 DICE，其他平台使用上游逻辑。`autoninja -C out/vanta-macos-arm64 obj/chrome/browser/signin/impl/account_consistency_mode_manager.o` 实编通过，用时 7.75 秒。10 项单测和官方原文件预检复测通过。已复用原输出目录继续余下目标。
+
+第三轮 `desktop_build.py --suite account --cpu arm64` 退出码为 0。GN 用时 6.999 秒，Ninja 完成余下 5,128 步，用时 32 分 55.72 秒。该轮构建命令共 1,998.81 秒，三次完整构建命令合计 26,046.47 秒（约 7 小时 14 分，不含取码与单独复编）。`Chromium.app` 位于 `src/out/vanta-macos-arm64/`，`Info.plist` 为 `159.0.8154.34`，`lipo -archs` 与 `file` 确认主程序为 arm64，应用包占用约 779 MB。
+
+### macOS arm64 真机联调
+
+首次实测中，Daemon 私管道的 hello 和窗口 ready 均成功。从 IPC 调用到首次可见窗口实测 6,646 ms，超过 3,000 ms 指标。首次引导也未收到账号事件。原生调试确认，通过浏览器内部导航打开 `chrome://account/` 会发出事件，但 Chromium 的命令行过滤器把首次传入的同一地址丢弃，实际打开了新标签页。修正在已完成私管道握手的普通环境中识别字面值 `chrome://account/` 和 `chrome://settings/people`，保留上游对外部协议链接的过滤。第 4 次完整构建执行 GN 和 Ninja 成功，用时 108.60 秒。四轮构建命令合计 7 小时 15 分 55 秒。
+
+网页测试期间，系统钥匙串授权面板等待访问 Chromium Safe Storage。测试进程的调用栈与 Cookie 存储初始化记录均指向该项。完成系统授权后，本地服务器确实收到 HTTP 请求。使用不同私有环境复现了另一处问题：macOS 将 `/tmp` 解析为 `/private/tmp`，原始参数与 Chromium 的实际 Profile 路径不相等，内核正确拒发代理凭据。物理路径对照实验中两个全新环境均完成了各自的 407 挑战。Daemon 现先检查私有目录权限，再解析 Unix 环境根目录的物理路径。回归测试从符号链接父目录启动，校验传入内核的完整路径。
+
+在相同产物和测试会话中，首次引导、直接打开账号页和从设置页打开账号均经原生内核、Daemon 和 Electron 抵达页面的 `window.vanta.onOpenAccount`。曾开启浏览器登录的测试环境在启动后将 `signin.allowed` 写回为 `false`。以本机 HTTP 页面为阳性对照，检查此启动及随后 10 秒的 NetLog，未观察到脚本列出的 Google 账号和 Chrome Sync 端点请求。测试仅报告计数和耗时。
+
+最终验收使用真实系统钥匙串、可见窗口和两个新 UUID。IPC 到窗口分别为 **461 ms** 和 **521 ms**，Daemon 内部计时为 438 ms 和 463 ms。两个独立目录与进程树各自完成一次 HTTP 407 挑战，均使用本环境的凭据，互不串流。正常停止、浏览器崩溃及 Daemon 退出后的子进程回收均通过。在测试 Chromium 的空白标签页实际点击工具栏「您」按钮，管理页收到 `onOpenAccount` 后正常停止浏览器。该流程中没有出现 Google 浏览器级登录弹窗。初版首次打开的 6,646 ms 保留为独立观测，系统重启后的首次启动耗时仍需采样。
+
+| 本机执行命令 | 结果 |
+| --- | --- |
+| `python3 -m unittest discover -s chromium-patches/tests -v` | 10/10 通过，固定原文件预检也通过。 |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check`、`cargo test --locked --manifest-path desktop/daemon/Cargo.toml`、`cargo build --locked --manifest-path desktop/daemon/Cargo.toml` | 格式、4 项测试和构建通过，覆盖钥匙串、路径别名、私管道、并发和异常回收。 |
+| `pnpm --dir desktop typecheck`、`pnpm --dir desktop test`、`node --test desktop/electron/tests/process.test.cjs` | TypeScript 通过，原有 3 项协议测试与 3 项进程/事件测试通过。 |
+| `make test-patches`、`make test-desktop` | 根目录入口均通过，包含 Vite 生产构建。 |
+| `VANTA_TEST_AVATAR=1 node --test --test-concurrency=1 chromium-patches/tests/account_network.cjs desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs` | 使用下列 `custom` 环境变量，3/3 通过。头像用例等候真实原生按钮点击。浏览器登录偏好、网络阳性对照、代理、启动计时、回收及四个账号入口均完成验收。 |
+| `node --test --test-concurrency=1 desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs`，使用 `stock` 和本机 Google Chrome | 首轮启动耗时 5,883 ms，超出 3 秒，Electron 启停通过。用两个新环境复测，耗时 604 ms 和 518 ms，代理、回收与 Electron 均通过，2/2。 |
+
+**管理端一键联调**。在仓库根目录执行，打开管理端后启动一个环境。在原生浏览器点击头像或访问 `chrome://account/` 会唤起管理窗口，页面通过已有的 `window.vanta.onOpenAccount(listener)` 接收事件。
+
+~~~sh
+export VANTA_BROWSER_MODE=custom
+export VANTA_BROWSER_BIN="/path/to/src/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
+VANTA_IPC_DIR="$PWD/.local/ipc-custom" pnpm --dir desktop dev
+~~~
+
+接续任务仍为 **T-401 `[/]`**。macOS x64 可在有足够空间的构建机上复用固定源码，运行 `desktop_build.py --suite account --cpu x64 --src <src>`，并在对应架构复测。Windows 按本文件「T-401 构建接续」准备原生 checkout 和 Visual Studio 工具链，从源码父目录执行下列命令。默认两次构建依次产出 `src\out\vanta-windows-{arm64,x64}\chrome.exe`，分别与对应平台的 Daemon 和 Electron 验收。
+
+~~~bat
+py -3 "%VANTA_REPO%\chromium-patches\scripts\sync.py" "%CD%\src"
+py -3 "%VANTA_REPO%\chromium-patches\tests\desktop_build.py" --suite account --src "%CD%\src"
+~~~
+
+## 2026-12-02 · 提交前复核
+
+保留 T-101、T-302 的原验收记录和 T-301、T-401 的进行中状态。原型和宿主诊断记录留在本地。复跑 `make check`、`make test-db`、桌面 daemon 的 `cargo fmt --check` 与锁定依赖测试、`node --test desktop/electron/tests/process.test.cjs` 均通过。系统钥匙串用例在允许访问钥匙串的宿主环境通过。下一项后端任务为 T-102，浏览器继续 T-401 的其余原生平台验收。

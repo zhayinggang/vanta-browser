@@ -1,0 +1,12 @@
+{
+  "chrome/app/chrome_main_delegate.cc": "d723cbf2b80f3804dda354ad95ac2ae219b46ce0bb5a65d189759e2e8f120214",
+  "chrome/browser/chrome_content_browser_client.cc": "0c6cbb90e91273e858df73fd715bbc47810da50fad8ad37febdc779fbd87b94d",
+  "chrome/browser/signin/account_consistency_mode_manager.cc": "783dcb5d690b59b035f1818d41ec9d494e825ecdbcc5969c76d345c56dff3acb",
+  "chrome/browser/ui/startup/startup_tab_provider.cc": "fef43c9afd55cd2d56747dabf1888ab8323f5df73a9ce596f207bb57de818143",
+  "chrome/browser/ui/views/frame/browser_view.cc": "66e4d44d207d191c65c3a980a48601926b7375fbb222498ec4ca069b73a34d49",
+  "chrome/browser/ui/views/profiles/avatar_toolbar_button.cc": "c2025b72b90db4443f2ba937341044201a75168727910ef22b2f501734cc5f97",
+  "chrome/browser/ui/views/profiles/profile_menu_view.cc": "0edaaebd35e0cc151fe2a8b96a43132b87174764471b7714b54265b8a01157ad",
+  "chrome/browser/ui/webui/chrome_web_ui_configs.cc": "7ddac5f7ff19d69ac5879fd5e5e81e31f47b81f041bd620b6fc391cbbca09829",
+  "chrome/browser/ui/webui/settings/people_handler.cc": "c5eaafde469c54db67b85c1d9ccaa018e71a3a51bee5c41cb4620c1aea78ae53",
+  "chrome/common/BUILD.gn": "a3f95d611d9ed53687bf2152333ddfe053194f6e299f9b811a8791b328411e45"
+}

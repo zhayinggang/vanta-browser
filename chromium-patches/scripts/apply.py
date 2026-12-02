@@ -2,12 +2,25 @@
 """Check a series in a scratch index; materialize the aggregate diff atomically."""
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 
 LAYERS = ("auth_strip", "fingerprint_engine", "bookmark_sync")
 QUEUE = Path(__file__).resolve().parents[1] / "patches"
+
+
+def pinned_revision():
+    revision = (QUEUE.parent / "upstream-revision").read_text().strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid upstream-revision")
+    return revision
+
+
+def require_pin(src):
+    if git(src, "rev-parse", "HEAD").decode().strip() != pinned_revision():
+        raise ValueError("Checkout HEAD differs from upstream-revision")
 
 
 def git(src, *args, env=None, data=None):
@@ -37,18 +50,22 @@ def patches(queue):
             yield path
 
 
+def queue_diff(src, base, series):
+    with tempfile.TemporaryDirectory(prefix="vanta-index-") as temp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / "index"))
+        git(src, "read-tree", base, env=env)
+        for patch in series:
+            git(src, "apply", "--cached", "--whitespace=error", str(patch), env=env)
+        return git(src, "diff", "--cached", "--no-ext-diff", "--binary", base, env=env)
+
+
 def apply(src, check_only, queue=QUEUE):
     require_clean_root(src)
     series = list(patches(queue))
     if not series:
         raise ValueError("Empty patch queue")
     base = git(src, "rev-parse", "HEAD").decode().strip()
-    with tempfile.TemporaryDirectory(prefix="vanta-index-") as temp:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / "index"))
-        git(src, "read-tree", base, env=env)
-        for patch in series:
-            git(src, "apply", "--cached", "--whitespace=error", str(patch), env=env)
-        diff = git(src, "diff", "--cached", "--no-ext-diff", "--binary", base, env=env)
+    diff = queue_diff(src, base, series)
     if git(src, "rev-parse", "HEAD").decode().strip() != base:
         raise ValueError("Checkout HEAD changed during preflight")
     if diff:
@@ -64,6 +81,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     try:
+        require_pin(args.src)
         apply(args.src.resolve(), args.check)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", None)

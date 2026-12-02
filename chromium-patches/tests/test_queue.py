@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from apply import apply, git
+from sync import prepare_sync
 
 
 class PatchTests(unittest.TestCase):
@@ -19,6 +20,8 @@ class PatchTests(unittest.TestCase):
         self.src = self.temp / "src"
         self.src.mkdir()
         git(self.src, "init", "-q")
+        shutil.copytree(ROOT / "tests/fixtures/stable", self.src, dirs_exist_ok=True)
+        git(self.src, "add", ".")
         git(self.src, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base")
 
@@ -45,6 +48,43 @@ class PatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply(self.src, check_only=False)
         self.assertEqual(local.read_text(), "user work")
+
+    def test_sync_preserves_checkout_history_policy(self):
+        revision = git(self.src, "rev-parse", "HEAD").decode().strip()
+        args = ["sync", "--revision", "src@" + revision]
+        self.assertEqual(prepare_sync(self.src, revision), args)
+        git(self.src, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "next")
+        tip = git(self.src, "rev-parse", "HEAD")
+        shallow = self.temp / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", self.src.as_uri(), str(shallow)], check=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(shallow, "cat-file", "-e", revision)
+        self.assertEqual(prepare_sync(shallow, revision), [*args, "--no-history"])
+        self.assertEqual(git(shallow, "cat-file", "-t", revision), b"commit\n")
+        self.assertEqual(git(shallow, "rev-parse", "HEAD"), tip)
+        self.assertEqual(git(shallow, "rev-list", "--count", "HEAD"), b"1\n")
+
+    def test_sync_fetches_only_the_existing_shallow_dependency(self):
+        dep_remote = self.temp / "dep-remote"
+        subprocess.run(["git", "clone", "-q", str(self.src), str(dep_remote)], check=True)
+        older = git(dep_remote, "rev-parse", "HEAD").decode().strip()
+        author = ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                  "-c", "commit.gpgsign=false"]
+        git(dep_remote, *author, "commit", "-q", "--allow-empty", "-m", "new upstream")
+        for name in ("existing", "not-on-this-platform"):
+            git(self.src, "update-index", "--add", "--cacheinfo", f"160000,{older},{name}")
+        git(self.src, *author, "commit", "-qm", "pin dependencies")
+        shallow = self.temp / "checkout"
+        dep = shallow / "existing"
+        for origin, destination in ((self.src, shallow), (dep_remote, dep)):
+            subprocess.run(["git", "clone", "-q", "--depth=1", origin.as_uri(), str(destination)], check=True)
+        tip = git(dep, "rev-parse", "HEAD")
+        prepare_sync(shallow, git(shallow, "rev-parse", "HEAD").decode().strip())
+        self.assertEqual(git(dep, "cat-file", "-t", older), b"commit\n")
+        self.assertEqual(git(dep, "rev-parse", "HEAD"), tip)
+        self.assertEqual(git(dep, "rev-list", "--count", "HEAD"), b"1\n")
+        self.assertFalse((shallow / "not-on-this-platform/.git").exists())
 
     def test_platform_args(self):
         for platform, target in (("windows", "win"), ("macos", "mac"), ("android", "android")):

@@ -18,12 +18,13 @@ import (
 )
 
 type Services struct {
-	Auth       authsvc.Service
-	Profiles   profilesvc.Service
-	Bookmarks  bookmarksvc.Service
-	Extensions extsvc.Service
-	Verify     auth.VerifyFunc
-	WebSocket  gin.HandlerFunc
+	Auth         authsvc.Service
+	Registration authsvc.Registrar
+	Profiles     profilesvc.Service
+	Bookmarks    bookmarksvc.Service
+	Extensions   extsvc.Service
+	Verify       auth.VerifyFunc
+	WebSocket    gin.HandlerFunc
 }
 
 func New(s Services) *gin.Engine {
@@ -54,7 +55,7 @@ func New(s Services) *gin.Engine {
 		c.Set("principal", p)
 		c.Next()
 	})
-	authhttp.Register(public, protected, s.Auth)
+	authhttp.Register(public, protected, s.Auth, s.Registration)
 	profilehttp.Register(protected, s.Profiles)
 	bookmarkhttp.Register(protected, s.Bookmarks)
 	exthttp.Register(protected, s.Extensions)

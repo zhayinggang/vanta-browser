@@ -15,8 +15,16 @@ type Session struct {
 	ExpiresAt            time.Time
 	RevokedAt            *time.Time
 }
-type Repository interface {
+type UserWriter interface {
 	CreateUser(context.Context, User) (string, error)
+}
+
+type UserTransactions interface {
+	WithinUserTx(context.Context, func(UserWriter) error) error
+}
+
+type Repository interface {
+	UserWriter
 	FindByAccount(context.Context, string) (User, error)
 	CreateSession(context.Context, Session) error
 	// Rotate atomically archives the old hash. Reuse of an archived hash revokes its session.

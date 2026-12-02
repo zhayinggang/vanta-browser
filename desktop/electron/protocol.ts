@@ -1,4 +1,4 @@
-import type { Failure, LoginInput, ProfileSummary, Reply, Snapshot, SyncState } from "./contracts";
+import type { Failure, LoginInput, ProfileProcess, ProfileSummary, Reply, Snapshot, SyncState } from "./contracts";
 
 function record(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
@@ -22,7 +22,21 @@ function sync(v: unknown): v is SyncState {
     typeof v.pending === "number" && Number.isSafeInteger(v.pending) && v.pending >= 0 &&
     (v.lastSuccessMs === null || (typeof v.lastSuccessMs === "number" && Number.isSafeInteger(v.lastSuccessMs)));
 }
-export function decodeReply(v: unknown): Reply {
+export function profileId(v: unknown): string | undefined {
+  if (typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)
+      && v !== "00000000-0000-0000-0000-000000000000") return v.toLowerCase();
+}
+function processInfo(v: unknown, expected: string): ProfileProcess {
+  if (!record(v) || v.profileId !== expected) throw Error("unexpected profile");
+  if (v.status === "stopped" && v.pid === null && v.generation === null && v.readyMs === null)
+    return { profileId: expected, status: "stopped", pid: null, generation: null, readyMs: null };
+  const generation = profileId(v.generation);
+  if (v.status !== "running" || !generation || typeof v.pid !== "number" || !Number.isSafeInteger(v.pid)
+      || v.pid <= 0 || typeof v.readyMs !== "number" || !Number.isSafeInteger(v.readyMs) || v.readyMs < 0)
+    throw Error("invalid process state");
+  return { profileId: expected, status: "running", pid: v.pid, generation, readyMs: v.readyMs };
+}
+export function decodeReply(v: unknown, expectedProfile?: string): Reply {
   if (record(v) && v.ok === false) {
     const errors: Failure[] = ["unauthorized", "unavailable", "invalid_argument", "sync_failed"];
     if (errors.some(e => e === v.error)) return { ok: false, error: v.error as Failure };
@@ -37,5 +51,5 @@ export function decodeReply(v: unknown): Reply {
     profiles: s.profiles.map(({ id, name, bookmarkMode }) => ({ id, name, bookmarkMode })),
     sync: s.sync && { phase: s.sync.phase, pending: s.sync.pending, lastSuccessMs: s.sync.lastSuccessMs },
   };
-  return { ok: true, state };
+  return expectedProfile ? { ok: true, state, process: processInfo(v.process, expectedProfile) } : { ok: true, state };
 }

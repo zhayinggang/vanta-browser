@@ -1,0 +1,10 @@
+  deps = [ "//base" ]
+}
+
+group("common") {
+  public_deps = [ ":common_lib" ]
+  if (is_win) {
+    public_deps += [ "//chrome/common/win:delay_load_hooks" ]
+  }
+}
+

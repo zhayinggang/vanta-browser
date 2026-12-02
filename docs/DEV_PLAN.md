@@ -44,7 +44,7 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 1 · Go 自建后端服务
 
-- [ ] **T-101 接入 PostgreSQL 用户仓储及注册**
+- [x] **T-101 接入 PostgreSQL 用户仓储及注册**
   - 前置依赖　T-002
   - 涉及文件　`server/internal/auth/repo/postgres.go`、`server/internal/auth/service/register.go`、`server/internal/auth/handler/handler.go`
   - 验收标准　事务创建唯一邮箱/手机号账号，Argon2id 密码哈希，验证码通过可注入的一次性验证器。重复注册不产生半成品。
@@ -156,17 +156,21 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 3 · 桌面管理端
 
-- [ ] **T-301 接入 Local Daemon 与系统凭据库**
-  - 前置依赖　T-004、T-206
-  - 涉及文件　`desktop/daemon/src/main.rs`、`desktop/daemon/src/credentials.rs`、`desktop/electron/daemon.ts`
-  - 验收标准　Windows 当前 SID 管道、macOS 私有 socket 校验对端。真实登录、OTP、续期、吊销、退出清理均经 SDK。
-  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml && make test-desktop`
+当前按用户指定的浏览器优先级，先推进 T-301、T-302 的本地运行路径，再推进 T-401。T-104、T-206 仍是云端环境和账号联调的验收依赖。
 
-- [ ] **T-302 实现独立进程与目录调度**
+- [/] **T-301 接入 Local Daemon 与系统凭据库**
+  - 前置依赖　T-004、T-206
+  - 涉及文件　`desktop/daemon/src/{main,ipc,credentials,windows,sdk}.rs`、`desktop/electron/daemon.ts`、`desktop/electron/main.ts`
+  - 验收标准　Windows 当前 SID 管道、macOS 私有 socket 校验对端。真实登录、OTP、续期、吊销、退出清理均经 SDK。
+  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml && make test-desktop`，另执行 `cd desktop && node --test electron/tests/process.test.cjs`。
+  - 当前进展　macOS 私有 IPC、Keychain 和真实 Electron 联调已通过。Windows x64 EXE 已交叉构建，需原生 Windows 验证 SID、DPAPI。真实账号链路等待 T-102、T-103、T-202、T-206。
+
+- [x] **T-302 实现独立进程与目录调度**
   - 前置依赖　T-301、T-104
-  - 涉及文件　`desktop/daemon/src/profiles.rs`、`desktop/daemon/tests/launch.rs`
+  - 涉及文件　`desktop/daemon/src/{profiles,platform,windows}.rs`、`desktop/daemon/tests/launch.rs`、`desktop/electron/{contracts,protocol,preload}.ts`、`desktop/electron/tests/live-{browser,shell}.cjs`
   - 验收标准　每个环境唯一 user-data-dir、进程树和代理。敏感配置走私有 IPC，启动失败清理句柄，冷启动 ≤3 秒。
-  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml --test launch`
+  - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml --test launch`。在图形会话构建 daemon 及桌面端并设置 `VANTA_BROWSER_BIN` 后执行 `cd desktop && node --test --test-concurrency=1 electron/tests/live-browser.cjs electron/tests/live-shell.cjs`。
+  - 验收范围　按本轮优先级，以本地 UUID 和已安装的 Chrome 验收隔离调度。云端配置来源仍属 T-104，正式定制内核与 Windows 现场联调见 T-401、T-301。
 
 - [ ] **T-303 实现环境编辑与启动交互**
   - 前置依赖　T-301、T-302
@@ -188,11 +192,13 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 4 · 桌面 Chromium Patch 队列
 
-- [ ] **T-401 固定稳定内核与自建登录接线**
+- [/] **T-401 固定稳定内核与自建登录接线**
   - 前置依赖　T-005、T-301
   - 涉及文件　`chromium-patches/upstream-revision`、`chromium-patches/patches/auth_strip/series`、`chromium-patches/tests/desktop_build.py`
   - 验收标准　Windows 与 macOS 的 x64/arm64 编译。头像、首次引导、设置和 chrome://account 接入自建登录，Google 浏览器级自动探测已剥离。
-  - 自动验证　`python3 chromium-patches/tests/desktop_build.py --suite account`
+  - 自动验证　`python3 -m unittest discover -s chromium-patches/tests -v`。在原生 macOS 和 Windows 的完整固定版本 checkout 分别执行 `python3 chromium-patches/tests/desktop_build.py --suite account --src /path/to/src`。
+  - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。macOS x64、Windows x64/arm64 原生构建与验收待办。
+  - 2026-12-02 产物　`src/out/vanta-macos-arm64/Chromium.app`（相对于 Chromium checkout），Info.plist 版本 `159.0.8154.34`，可执行文件为 Mach-O arm64。
 
 - [ ] **T-402 接入按环境的内核配置**
   - 前置依赖　T-401、T-302

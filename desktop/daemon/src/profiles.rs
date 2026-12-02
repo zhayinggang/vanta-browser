@@ -1,0 +1,412 @@
+use crate::platform::{atomic_write, browser_environment, private_dir, window_ready};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const START_LIMIT: Duration = Duration::from_secs(10);
+pub const MAX_RUNTIME: usize = 64 * 1024;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Runtime {
+    pub proxy: Option<Proxy>,
+    pub fingerprint: Option<serde_json::Map<String, Value>>,
+    pub access_token: Option<String>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "invalid profile configuration")
+}
+impl Runtime {
+    pub fn validate(&self) -> io::Result<()> {
+        if serde_json::to_vec(self)?.len() > MAX_RUNTIME {
+            return Err(invalid());
+        }
+        if let Some(p) = &self.proxy {
+            let hostname = !p.host.is_empty()
+                && p.host.len() <= 253
+                && p.host.split('.').all(|s| {
+                    !s.is_empty()
+                        && s.len() <= 63
+                        && !s.starts_with('-')
+                        && !s.ends_with('-')
+                        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                });
+            if (!hostname && p.host.parse::<std::net::Ipv6Addr>().is_err())
+                || !matches!(p.scheme.as_str(), "http" | "https" | "socks5")
+                || p.port == 0
+                || p.username.is_some() != p.password.is_some()
+            {
+                return Err(invalid());
+            }
+            if p.scheme == "socks5" && p.username.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "kernel lacks SOCKS5 password negotiation",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Mode {
+    Custom,
+    Stock,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessState {
+    pub profile_id: Uuid,
+    pub status: &'static str,
+    pub generation: Option<Uuid>,
+    pub pid: Option<u32>,
+    pub ready_ms: Option<u64>,
+}
+impl ProcessState {
+    fn stopped(id: Uuid) -> Self {
+        Self {
+            profile_id: id,
+            status: "stopped",
+            generation: None,
+            pid: None,
+            ready_ms: None,
+        }
+    }
+}
+
+struct Running {
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: std::os::windows::io::OwnedHandle,
+    #[cfg(unix)]
+    group: crate::platform::BrowserGroup,
+    state: ProcessState,
+    account_requested: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Running {
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.alive() {
+            // Let the browser flush its profile. Force remaining helpers after the grace period.
+            #[cfg(windows)]
+            crate::platform::win::close_windows(self.child.id());
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(self.child.id() as i32, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_millis(800);
+            while self.alive() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+        #[cfg(unix)]
+        self.group.close();
+        #[cfg(windows)]
+        crate::platform::win::terminate_job(&self.job);
+        let _ = self.child.wait();
+    }
+}
+
+type Slot = Arc<Mutex<Option<Running>>>;
+
+pub struct Profiles {
+    root: PathBuf,
+    binary: PathBuf,
+    mode: Mode,
+    #[cfg(unix)]
+    supervisor: PathBuf,
+    slots: Mutex<HashMap<Uuid, Slot>>,
+}
+impl Profiles {
+    pub fn new(
+        root: PathBuf,
+        binary: PathBuf,
+        mode: Mode,
+        _supervisor: PathBuf,
+    ) -> io::Result<Self> {
+        private_dir(&root)?;
+        // Chromium resolves the profile path before matching a proxy challenge.
+        // Pass the same physical path when the IPC directory uses a macOS alias.
+        #[cfg(unix)]
+        let root = root.canonicalize()?;
+        if !binary.is_absolute() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            root,
+            binary,
+            mode,
+            #[cfg(unix)]
+            supervisor: _supervisor,
+            slots: Mutex::default(),
+        })
+    }
+    fn slot(&self, id: Uuid) -> Slot {
+        self.slots.lock().unwrap().entry(id).or_default().clone()
+    }
+    pub fn take_account_request(&self) -> bool {
+        self.slots.lock().unwrap().values().any(|slot| {
+            slot.try_lock().is_ok_and(|mut guard| {
+                guard.as_mut().is_some_and(|r| {
+                    r.alive()
+                        && r.account_requested
+                            .swap(false, std::sync::atomic::Ordering::AcqRel)
+                })
+            })
+        })
+    }
+    pub fn reap(&self) {
+        self.slots.lock().unwrap().retain(|_, slot| {
+            if let Ok(mut guard) = slot.try_lock() {
+                if guard.as_mut().is_some_and(|r| !r.alive()) {
+                    guard.take();
+                }
+                guard.is_some() || Arc::strong_count(slot) > 1
+            } else {
+                true
+            }
+        });
+    }
+    pub fn stop(&self, id: Uuid) -> ProcessState {
+        self.slot(id).lock().unwrap().take();
+        ProcessState::stopped(id)
+    }
+    pub fn status(&self, id: Uuid) -> ProcessState {
+        let slot = self.slot(id);
+        let mut guard = slot.lock().unwrap();
+        if let Some(r) = guard.as_mut() {
+            if r.alive() {
+                return r.state.clone();
+            }
+        }
+        guard.take();
+        ProcessState::stopped(id)
+    }
+    pub fn start(&self, id: Uuid, mut runtime: Runtime) -> io::Result<ProcessState> {
+        let started = Instant::now();
+        let slot = self.slot(id);
+        let mut guard = slot.lock().unwrap();
+        if let Some(r) = guard.as_mut() {
+            if r.alive() {
+                return Ok(r.state.clone());
+            }
+        }
+        guard.take();
+        runtime.validate()?;
+        if let Some(proxy) = &mut runtime.proxy {
+            proxy.host = match proxy.host.parse::<std::net::Ipv6Addr>() {
+                Ok(ip) => ip.to_string(),
+                Err(_) => proxy.host.to_ascii_lowercase(),
+            };
+        }
+        let directory = self.root.join(id.to_string());
+        private_dir(&directory)?;
+        let welcome = directory.join("vanta-first-window");
+        let first_custom = self.mode == Mode::Custom && !welcome.try_exists()?;
+        write_proxy_preferences(&directory, &runtime, self.mode)?;
+        let generation = Uuid::new_v4();
+        let mut cmd = Command::new(&self.binary);
+        browser_environment(&mut cmd);
+        cmd.arg(format!("--user-data-dir={}", directory.display()))
+            .args(["--no-first-run", "--no-default-browser-check"])
+            .stderr(Stdio::null());
+        match self.mode {
+            Mode::Stock => {
+                cmd.arg("about:blank")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null());
+            }
+            Mode::Custom => {
+                cmd.arg(format!("--vanta-launch-id={generation}"))
+                    .arg(if first_custom {
+                        "chrome://account/"
+                    } else {
+                        "about:blank"
+                    })
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped());
+            }
+        }
+        #[cfg(windows)]
+        let (child, job) = crate::platform::win::spawn_in_job(&mut cmd)?;
+        #[cfg(unix)]
+        let (child, group) = crate::platform::BrowserGroup::launch(&self.supervisor, &mut cmd)?;
+        let pid = child.id();
+        let mut process = Running {
+            child,
+            #[cfg(windows)]
+            job,
+            #[cfg(unix)]
+            group,
+            account_requested: Arc::default(),
+            state: ProcessState {
+                profile_id: id,
+                status: "running",
+                generation: Some(generation),
+                pid: Some(pid),
+                ready_ms: None,
+            },
+        };
+        let deadline = started + START_LIMIT;
+        if self.mode == Mode::Custom {
+            let stdin = process.child.stdin.take().ok_or_else(invalid)?;
+            let stdout = process.child.stdout.take().ok_or_else(invalid)?;
+            let (tx, rx) = mpsc::sync_channel(1);
+            let account_requested = process.account_requested.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let result = bootstrap(stdin, &mut reader, id, generation, pid, runtime);
+                let ready = result.is_ok();
+                if tx.send(result).is_ok() && ready {
+                    let event = json!({"account":generation,"pid":pid});
+                    while frame(&mut reader).is_ok_and(|value| value == event) {
+                        account_requested.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+            });
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "kernel bootstrap timeout")
+                })??;
+        } else {
+            while !window_ready(pid) {
+                if !process.alive() {
+                    return Err(io::Error::other("browser exited during startup"));
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+        if Instant::now() > deadline || !process.alive() {
+            return Err(io::Error::other("browser not ready"));
+        }
+        if first_custom {
+            atomic_write(&welcome, b"1")?;
+        }
+        process.state.ready_ms = Some(started.elapsed().as_millis() as u64);
+        let state = process.state.clone();
+        *guard = Some(process);
+        Ok(state)
+    }
+}
+
+// Ordinary Chrome reads its non-secret network settings from its own profile.
+// Reject payloads that require the custom Browser-side authenticated consumer.
+fn write_proxy_preferences(directory: &Path, runtime: &Runtime, mode: Mode) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(owner) = fs::read_link(directory.join("SingletonLock")) {
+        // Chromium's process singleton identifies a live owner even after a daemon restart.
+        let owner = owner.to_string_lossy();
+        if let Some(pid) = owner.rsplit('-').next().and_then(|p| p.parse::<i32>().ok()) {
+            if pid > 1
+                && (unsafe { libc::kill(pid, 0) } == 0
+                    || io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "profile already in use",
+                ));
+            }
+        }
+    }
+    if mode == Mode::Stock
+        && (runtime.access_token.is_some()
+            || runtime.fingerprint.is_some()
+            || runtime
+                .proxy
+                .as_ref()
+                .is_some_and(|p| p.username.is_some() || p.password.is_some()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a custom kernel is required",
+        ));
+    }
+    let dir = directory.join("Default");
+    private_dir(&dir)?;
+    let path = dir.join("Preferences");
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(invalid());
+    }
+    let mut prefs: Value = match fs::read(&path) {
+        Ok(data) => serde_json::from_slice(&data)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e),
+    };
+    let proxy = match &runtime.proxy {
+        None => json!({"mode":"direct"}),
+        Some(p) => {
+            let host = if p.host.contains(':') {
+                format!("[{}]", p.host)
+            } else {
+                p.host.clone()
+            };
+            json!({"mode":"fixed_servers","server":format!("{}://{}:{}",p.scheme,host,p.port)})
+        }
+    };
+    prefs
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .insert("proxy".into(), proxy);
+    atomic_write(&path, &serde_json::to_vec(&prefs)?)
+}
+
+fn frame(reader: &mut impl BufRead) -> io::Result<Value> {
+    let mut bytes = vec![];
+    reader.take(1025).read_until(b'\n', &mut bytes)?;
+    if bytes.len() > 1024 || bytes.last() != Some(&b'\n') {
+        return Err(invalid());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+fn bootstrap(
+    mut input: impl Write,
+    reader: &mut impl BufRead,
+    id: Uuid,
+    generation: Uuid,
+    pid: u32,
+    runtime: Runtime,
+) -> io::Result<()> {
+    // Anonymous inherited pipes are bound to this spawn, without a discoverable secret endpoint.
+    let launch = generation.to_string();
+    let hello = frame(reader)?;
+    if hello != json!({"hello": launch, "pid":pid}) {
+        return Err(crate::platform::denied());
+    }
+    serde_json::to_writer(
+        &mut input,
+        &json!({"version":1,"profileId":id,"generation":generation,"runtime":runtime}),
+    )?;
+    input.write_all(b"\n")?;
+    drop(input);
+    if frame(reader)? != json!({"ready":launch,"pid":pid}) {
+        return Err(crate::platform::denied());
+    }
+    Ok(())
+}

@@ -1,6 +1,10 @@
 package auth
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
 
 type Principal struct {
 	UserID, SessionID, DeviceID string
@@ -28,9 +32,36 @@ type OTPRequest struct {
 }
 
 type Register struct {
-	Target   string `json:"target" binding:"required"`
-	Code     string `json:"code" binding:"required,len=6,numeric"`
-	Password string `json:"password,omitempty" binding:"omitempty,min=12"`
+	Target   string               `json:"target" binding:"required"`
+	Code     string               `json:"code" binding:"required,len=6,numeric"`
+	Password RegistrationPassword `json:"password,omitempty" binding:"omitempty,min=12"`
+}
+
+// An omitted password selects OTP-only registration. An explicit null or empty
+// string is invalid under the registration API.
+type RegistrationPassword string
+
+func (p *RegistrationPassword) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil || value == "" {
+		return ErrInvalidRegistration
+	}
+	*p = RegistrationPassword(value)
+	return nil
+}
+
+var (
+	ErrInvalidRegistration = errors.New("invalid registration")
+	ErrAccountExists       = errors.New("account already exists")
+	ErrUnavailable         = errors.New("authentication dependency unavailable")
+)
+
+// ConsumeRegistrationCode redeems exactly the issuance validated by Verify.
+// Expiry, replacement, or a previous redemption invalidate the proof.
+type ConsumeRegistrationCode func(context.Context) error
+
+type RegistrationCodeVerifier interface {
+	Verify(ctx context.Context, target, code string) (ConsumeRegistrationCode, error)
 }
 
 type Refresh struct {

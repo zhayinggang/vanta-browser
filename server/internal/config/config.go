@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"net"
 	"os"
@@ -10,6 +11,7 @@ import (
 type Config struct {
 	ListenAddr, CertFile, KeyFile        string
 	DatabaseURL, RedisAddr, ObjectBucket string
+	RegistrationKey                      *[32]byte
 }
 
 func Load() (Config, error) {
@@ -33,6 +35,16 @@ func Load() (Config, error) {
 	}
 	if c.CertFile == "" || c.KeyFile == "" {
 		return Config{}, errors.New("VANTA_TLS_CERT and VANTA_TLS_KEY are required")
+	}
+	if secret, configured := os.LookupEnv("VANTA_OTP_HMAC_KEY"); configured {
+		key, err := base64.StdEncoding.DecodeString(secret)
+		if err != nil || len(key) != 32 {
+			return Config{}, errors.New("VANTA_OTP_HMAC_KEY must encode 32 bytes in base64")
+		}
+		if c.DatabaseURL == "" || c.RedisAddr == "" {
+			return Config{}, errors.New("registration requires VANTA_DATABASE_URL and VANTA_REDIS_ADDR")
+		}
+		c.RegistrationKey = (*[32]byte)(key)
 	}
 	return c, nil
 }

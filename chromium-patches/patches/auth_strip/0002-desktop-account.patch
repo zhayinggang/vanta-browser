@@ -1,0 +1,579 @@
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -40,6 +40,9 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_constants.h"
+@@ -1219,6 +1222,18 @@
+       *base::CommandLine::ForCurrentProcess();
+ #endif  // !defined(BUILDING_CHROME_RENDERER)
+ 
++#if (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)) && !defined(BUILDING_CHROME_RENDERER)
++  if (!command_line.HasSwitch(switches::kProcessType)) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitch("disable-sync");
++    if (command_line.HasSwitch("vanta-launch-id") &&
++        !vanta::Bootstrap(command_line.GetSwitchValueASCII("vanta-launch-id"),
++                          command_line.GetSwitchValuePath(switches::kUserDataDir)
++                              .BaseName().AsUTF8Unsafe())) {
++      return 1;
++    }
++  }
++#endif
++
+   // Only allow disabling web security via the command-line flag if the user has
+   // specified a distinct profile directory. This still enables tests to disable
+   // web security by setting the kWebKitWebSecurityEnabled pref directly.
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -58,6 +58,12 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "base/memory/weak_ptr.h"
++#include "base/strings/utf_string_conversions.h"
++#include "content/public/browser/login_delegate.h"
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
+ #include "chrome/browser/accessibility/caption_settings_dialog.h"
+ #include "chrome/browser/accessibility/page_colors_controller.h"
+@@ -5238,6 +5244,17 @@
+ 
+ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
+     BrowserURLHandler* handler) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  handler->AddHandlerPair(
++      [](GURL* url, content::BrowserContext*) {
++        if (url->SchemeIs("chrome") && url->host() == "settings" &&
++            url->path() == "/people") {
++          *url = GURL("chrome://account/");
++          return true;
++        }
++        return false;
++      }, BrowserURLHandler::null_handler());
++#endif
+   // The group policy NTP URL handler must be registered before the other NTP
+   // URL handlers below. Also register it before the "parts" handlers, so the
+   // NTP policy takes precedence over extensions that override the NTP.
+@@ -7541,6 +7558,25 @@
+       ->CreateClientCertStore();
+ }
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++namespace {
++class VantaProxyLogin final : public content::LoginDelegate {
++ public:
++  VantaProxyLogin(LoginAuthRequiredCallback callback, net::AuthCredentials credentials) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&VantaProxyLogin::Reply, weak_.GetWeakPtr(),
++                                  std::move(callback), std::move(credentials)));
++  }
++
++ private:
++  void Reply(LoginAuthRequiredCallback callback, net::AuthCredentials credentials) {
++    std::move(callback).Run(credentials);
++  }
++  base::WeakPtrFactory<VantaProxyLogin> weak_{this};
++};
++}  // namespace
++#endif
++
+ std::unique_ptr<content::LoginDelegate>
+ ChromeContentBrowserClient::CreateLoginDelegate(
+     const net::AuthChallengeInfo& auth_info,
+@@ -7555,6 +7591,22 @@
+     bool do_not_prompt_for_login,
+     content::GuestPageHolder* guest,
+     content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  const auto directory = base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
++      switches::kUserDataDir);
++  if (first_auth_attempt && auth_info.is_proxy && browser_context &&
++      !browser_context->IsOffTheRecord() && !directory.empty() &&
++      browser_context->GetPath() == directory.AppendASCII("Default")) {
++    auto credentials = vanta::ProxyCredentials(auth_info.challenger.scheme(),
++        auth_info.challenger.host(), auth_info.challenger.port());
++    if (credentials) {
++      return std::make_unique<VantaProxyLogin>(
++          std::move(auth_required_callback),
++          net::AuthCredentials(base::UTF8ToUTF16(credentials->first),
++                               base::UTF8ToUTF16(credentials->second)));
++    }
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Negotiate challenge is handled via GSSAPI library, which can not receive
+   // external credentials. However, on ChromeOS we can suggest the user to
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -47,7 +47,7 @@
+ // true for tests.
+ bool g_ignore_missing_oauth_client_for_testing = false;
+ 
+-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
++#if BUILDFLAG(ENABLE_DICE_SUPPORT) && !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC)
+ const char kAllowBrowserSigninArgument[] = "allow-browser-signin";
+ 
+ bool IsBrowserSigninAllowedByCommandLine() {
+@@ -171,6 +171,10 @@
+ // static
+ bool AccountConsistencyModeManager::IsDiceSignInAllowed(
+     ProfileAttributesEntry* entry) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  // Browser identity is owned by the desktop host, including migrated profiles.
++  return false;
++#else
+   // Sign in should only be allowed for OIDC profiles with 3P identities that
+   // are sync-ed to Google. Otherwise, we won't have a valid GAIA ID to sign in
+   // to.
+@@ -180,6 +184,7 @@
+   return CanEnableDiceForBuild() && IsBrowserSigninAllowedByCommandLine() &&
+          !is_oidc_sign_in_disallowed &&
+          (!entry || entry->GetProfileManagementEnrollmentToken().empty());
++#endif
+ }
+ #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+ 
+diff --git a/chrome/browser/ui/startup/startup_tab_provider.cc b/chrome/browser/ui/startup/startup_tab_provider.cc
+--- a/chrome/browser/ui/startup/startup_tab_provider.cc
++++ b/chrome/browser/ui/startup/startup_tab_provider.cc
+@@ -109,6 +109,13 @@
+   if (!browser_creator) {
+     return StartupTabs();
+   }
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (first_run::IsChromeFirstRun()) {
++    StartupTabs welcome;
++    welcome.emplace_back(GURL("chrome://account/"));
++    return welcome;
++  }
++#endif
+   StartupTabs tabs = GetInitialPrefsTabsForState(
+       first_run::IsChromeFirstRun(), browser_creator->first_run_tabs_);
+   browser_creator->first_run_tabs_.clear();
+@@ -330,6 +337,19 @@
+     if (!was_stripped || !arg.empty()) {
+       const base::FilePath arg_path(arg);
+       GURL url(arg_path.MaybeAsASCII());
++
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++      // The primary browser completed its inherited-pipe handshake before
++      // startup. Only these two literal host-account entries accept local
++      // launches. External browser-protocol links keep the upstream policy.
++      if (!was_stripped &&
++          base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-launch-id") &&
++          (!maybe_profile || maybe_profile->IsRegularProfile()) &&
++          (arg == FILE_PATH_LITERAL("chrome://account/") ||
++           arg == FILE_PATH_LITERAL("chrome://settings/people"))) {
++        return {CommandLineTabsPresent::kYes, std::move(url)};
++      }
++#endif
+ 
+       // This call can (in rare circumstances) block the UI thread.
+       // FixupRelativeFile may access to current working directory, which is a
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -38,6 +38,9 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/actor/ui/actor_overlay_web_view.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+@@ -2697,6 +2700,9 @@
+ }
+ 
+ void BrowserView::OnWindowDidShow() {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  vanta::WindowDidShow();
++#endif
+   if (window_has_shown_) {
+     return;
+   }
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+@@ -11,6 +11,11 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "base/command_line.h"
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -449,6 +454,13 @@
+ }
+ 
+ void AvatarToolbarButton::ButtonPressed(bool is_source_accelerator) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-launch-id") &&
++      state_manager_.browser()->GetProfile()->IsRegularProfile()) {
++    vanta::OpenAccount();
++    return;
++  }
++#endif
+   // The Views toolbar pops the button out once the profile menu is shown (see
+   // ToolbarController's PopOutHandler), so no token is needed.
+   state_manager_.HandleButtonPressed(is_source_accelerator,
+diff --git a/chrome/browser/ui/views/profiles/profile_menu_view.cc b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_menu_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+@@ -19,6 +19,9 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
+@@ -926,7 +929,19 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  IdentitySectionParams params;
++  params.title = GetProfileIdentifier(*entry);
++  profiles::PlaceholderAvatarIconParams icon_params = {.has_padding = true,
++                                                       .has_background = false};
++  params.profile_image = ui::ImageModel::FromImage(
++      entry->GetAvatarIcon(kIdentityInfoImageSize, true, icon_params));
++  params.button_text = u"Vanta account";
++  params.button_action = base::BindRepeating(&vanta::OpenAccount);
++  SetProfileIdentityWithCallToAction(std::move(params));
++#else
+   SetProfileIdentityWithCallToAction(GetIdentitySectionParams(*entry));
++#endif
+ }
+ 
+ void ProfileMenuView::MaybeBuildBatchUploadButton() {
+diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -7,6 +7,16 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_controller.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/browser/webui_config.h"
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/browser/browser_actuator/internals/browser_actuator_internals_ui.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
+ #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_ui.h"
+@@ -252,6 +262,26 @@
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+         // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++namespace {
++// All account UI and credentials belong to Electron and the daemon. The internal
++// URL raises the local account window and exposes no scripting or message API.
++class VantaAccountUI final : public content::WebUIController {
++ public:
++  explicit VantaAccountUI(content::WebUI* ui) : content::WebUIController(ui) {
++    auto* data = content::WebUIDataSource::CreateAndAdd(
++        ui->GetWebContents()->GetBrowserContext(), "account");
++    data->SetRequestFilter(
++        base::BindRepeating([](const std::string& path) { return path.empty(); }),
++        base::BindRepeating([](const std::string&, content::WebUIDataSource::GotDataCallback reply) {
++          std::move(reply).Run(base::MakeRefCounted<base::RefCountedString>("Vanta account"));
++        }));
++    vanta::OpenAccount();
++  }
++};
++}  // namespace
++#endif
++
+ void RegisterChromeWebUIConfigs() {
+   // Don't add calls to `AddWebUIConfig()` for Ash-specific WebUIs here. Add
+   // them to `AshWebUIConfigManager::RegisterWebUIConfigs()` in
+@@ -270,6 +300,9 @@
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+   auto& map = content::WebUIConfigMap::GetInstance();
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  map.AddWebUIConfig(std::make_unique<content::DefaultWebUIConfig<VantaAccountUI>>("chrome", "account"));
++#endif
+   map.AddWebUIConfig(std::make_unique<AccessibilityUIConfig>());
+   map.AddWebUIConfig(std::make_unique<AutofillInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<BluetoothInternalsUIConfig>());
+diff --git a/chrome/browser/ui/webui/settings/people_handler.cc b/chrome/browser/ui/webui/settings/people_handler.cc
+--- a/chrome/browser/ui/webui/settings/people_handler.cc
++++ b/chrome/browser/ui/webui/settings/people_handler.cc
+@@ -22,6 +22,9 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "vanta/auth_strip/launch_channel.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/enterprise/util/managed_browser_utils.h"
+ #include "chrome/browser/lifetime/application_lifetime.h"
+@@ -824,6 +827,9 @@
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+ void PeopleHandler::HandleStartSignin(const base::ListValue& args) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  vanta::OpenAccount();
++#else
+   AllowJavascript();
+   CHECK_EQ(1U, args.size());
+   auto access_point =
+@@ -836,6 +842,7 @@
+             (service && service->HasUnrecoverableError()),
+         base::NotFatalUntil::M162);
+   DisplayGaiaLogin(access_point);
++#endif
+ }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -976,6 +983,9 @@
+ }
+ 
+ void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  vanta::OpenAccount();
++#else
+   CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
+   AllowJavascript();
+ 
+@@ -987,6 +997,7 @@
+   // Focus the web contents in case the location bar was focused before. This
+   // makes sure that page elements for resolving sync errors can be focused.
+   web_ui()->GetWebContents()->Focus();
++#endif
+ }
+ 
+ void PeopleHandler::HandleSetDatatype(const base::ListValue& args) {
+diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
+--- a/chrome/common/BUILD.gn
++++ b/chrome/common/BUILD.gn
+@@ -117,6 +117,9 @@
+ 
+ group("common") {
+   public_deps = [ ":common_lib" ]
++  if (is_win || is_mac) {
++    public_deps += [ "//vanta/auth_strip:host" ]
++  }
+   if (is_win) {
+     public_deps += [ "//chrome/common/win:delay_load_hooks" ]
+   }
+diff --git a/vanta/auth_strip/BUILD.gn b/vanta/auth_strip/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/vanta/auth_strip/BUILD.gn
+@@ -0,0 +1,8 @@
++source_set("host") {
++  sources = [
++    "account_host.h",
++    "launch_channel.cc",
++    "launch_channel.h",
++  ]
++  deps = [ "//base" ]
++}
+diff --git a/vanta/auth_strip/launch_channel.cc b/vanta/auth_strip/launch_channel.cc
+new file mode 100644
+--- /dev/null
++++ b/vanta/auth_strip/launch_channel.cc
+@@ -0,0 +1,152 @@
++#include "vanta/auth_strip/launch_channel.h"
++
++#include <cstdio>
++#include <utility>
++#include "base/files/scoped_file.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/no_destructor.h"
++#include "base/process/process_handle.h"
++#include "base/uuid.h"
++#include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include <fcntl.h>
++#include <io.h>
++#include <windows.h>
++#else
++#include <fcntl.h>
++#include <unistd.h>
++#endif
++
++namespace vanta {
++namespace {
++// Bootstrap runs before profile creation. UI/account callbacks run on the Browser UI thread.
++struct Channel {
++  base::ScopedFILE output;
++  std::string generation;
++  base::DictValue runtime;
++  bool ready = false;
++  bool pending_account = false;
++};
++Channel& Get() {
++  static base::NoDestructor<Channel> state;
++  return *state;
++}
++FILE* TakePipe(bool input) {
++#if BUILDFLAG(IS_WIN)
++  DWORD which = input ? STD_INPUT_HANDLE : STD_OUTPUT_HANDLE;
++  HANDLE original = GetStdHandle(which);
++  if (!original || original == INVALID_HANDLE_VALUE ||
++      GetFileType(original) != FILE_TYPE_PIPE) {
++    return nullptr;
++  }
++  HANDLE copy = nullptr;
++  if (!DuplicateHandle(GetCurrentProcess(), original, GetCurrentProcess(),
++                       &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
++    return nullptr;
++  }
++  if (!SetHandleInformation(original, HANDLE_FLAG_INHERIT, 0) ||
++      !SetStdHandle(which, nullptr)) {
++    CloseHandle(copy);
++    return nullptr;
++  }
++  int fd = _open_osfhandle(reinterpret_cast<intptr_t>(copy),
++      _O_BINARY | _O_NOINHERIT | (input ? _O_RDONLY : _O_WRONLY));
++  if (fd == -1) {
++    CloseHandle(copy);
++    return nullptr;
++  }
++  FILE* stream = _fdopen(fd, input ? "rb" : "wb");
++  if (!stream) _close(fd);
++  return stream;
++#else
++  int original = input ? STDIN_FILENO : STDOUT_FILENO;
++  int fd = fcntl(original, F_DUPFD_CLOEXEC, 3);
++  if (fd < 0) {
++    return nullptr;
++  }
++  int sink = open("/dev/null", O_RDWR | O_CLOEXEC);
++  if (sink < 0 || dup2(sink, original) < 0) {
++    if (sink >= 0) close(sink);
++    close(fd);
++    return nullptr;
++  }
++  close(sink);
++  FILE* stream = fdopen(fd, input ? "r" : "w");
++  if (!stream) close(fd);
++  return stream;
++#endif
++}
++bool Emit(const char* field) {
++  auto& s = Get();
++  if (!s.output) return false;
++  base::DictValue frame;
++  frame.Set(field, s.generation);
++  frame.Set("pid", static_cast<int>(base::GetCurrentProcId()));
++  auto encoded = base::WriteJson(frame);
++  if (!encoded) return false;
++  for (unsigned char byte : *encoded) {
++    if (std::fputc(byte, s.output.get()) == EOF) return false;
++  }
++  return std::fputc('\n', s.output.get()) != EOF && std::fflush(s.output.get()) == 0;
++}
++}  // namespace
++
++bool Bootstrap(std::string_view generation, std::string_view directory_id) {
++  if (!base::Uuid::ParseLowercase(generation).is_valid() ||
++      !base::Uuid::ParseLowercase(directory_id).is_valid()) return false;
++  auto& s = Get();
++  s.generation = generation;
++  base::ScopedFILE input(TakePipe(true));
++  s.output.reset(TakePipe(false));
++  if (!input || !Emit("hello")) return false;
++  std::string line;
++  int c;
++  while ((c = std::fgetc(input.get())) != EOF && c != '\n' && line.size() <= 68 * 1024) {
++    line.push_back(static_cast<char>(c));
++  }
++  input.reset();
++  if (c != '\n' || line.size() > 68 * 1024) return false;
++  auto data = base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
++  if (!data || data->FindInt("version") != 1 ||
++      !data->FindString("generation") || *data->FindString("generation") != generation ||
++      !data->FindString("profileId") || *data->FindString("profileId") != directory_id ||
++      !data->FindDict("runtime")) return false;
++  s.runtime = std::move(*data->FindDict("runtime"));
++  return true;
++}
++
++void WindowDidShow() {
++  auto& s = Get();
++  if (!s.output || s.ready) return;
++  s.ready = Emit("ready");
++  if (s.ready && s.pending_account) Emit("account");
++}
++
++void OpenAccount() {
++  auto& s = Get();
++  if (s.ready) {
++    Emit("account");
++  } else {
++    s.pending_account = true;
++  }
++}
++
++std::optional<std::pair<std::string, std::string>> ProxyCredentials(
++    std::string_view scheme, std::string_view host, int port) {
++  // SchemeHostPort brackets IPv6 literals. The daemon sends canonical, unbracketed hosts.
++  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
++    host = host.substr(1, host.size() - 2);
++  }
++  const auto* proxy = Get().runtime.FindDict("proxy");
++  if (!proxy || !proxy->FindString("host") || *proxy->FindString("host") != host ||
++      !proxy->FindString("scheme") || *proxy->FindString("scheme") != scheme ||
++      proxy->FindInt("port") != port) return std::nullopt;
++  const auto* user = proxy->FindString("username");
++  const auto* password = proxy->FindString("password");
++  if (!user || !password) return std::nullopt;
++  return std::pair(*user, *password);
++}
++}  // namespace vanta
+diff --git a/vanta/auth_strip/launch_channel.h b/vanta/auth_strip/launch_channel.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/auth_strip/launch_channel.h
+@@ -0,0 +1,17 @@
++#ifndef VANTA_AUTH_STRIP_LAUNCH_CHANNEL_H_
++#define VANTA_AUTH_STRIP_LAUNCH_CHANNEL_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++
++namespace vanta {
++// Browser process only. The launcher owns the other ends of both inherited pipes.
++bool Bootstrap(std::string_view generation, std::string_view directory_id);
++void WindowDidShow();
++void OpenAccount();
++std::optional<std::pair<std::string, std::string>> ProxyCredentials(
++    std::string_view scheme, std::string_view host, int port);
++}  // namespace vanta
++#endif

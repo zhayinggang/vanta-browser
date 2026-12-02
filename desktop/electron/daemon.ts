@@ -22,18 +22,18 @@ async function endpoint(directory: string) {
   return { path, key };
 }
 
-export async function callDaemon(directory: string, request: Request): Promise<Reply> {
+type DaemonReply = Reply & { openAccount?: boolean };
+export async function callDaemon(directory: string, request: Request | { method: "pollAccount" }): Promise<DaemonReply> {
   try {
     const { path, key } = await endpoint(directory);
     const nonce = randomBytes(32).toString("hex");
     const proof = createHmac("sha256", key).update("vanta-daemon-v1:" + nonce).digest();
-    key.fill(0);
-    return await new Promise<Reply>((resolve, reject) => {
+    return await new Promise<DaemonReply>((resolve, reject) => {
       const socket = createConnection(path);
       let verified = false;
       let buffer = Buffer.alloc(0);
-      const timer = setTimeout(() => socket.destroy(Error("timeout")), 5000);
-      socket.on("connect", () => socket.write(JSON.stringify({ hello: 1, nonce }) + "\n"));
+      const timer = setTimeout(() => socket.destroy(Error("timeout")), request.method === "startProfile" ? 12000 : 5000);
+      socket.on("connect", () => socket.write(JSON.stringify({ hello: 1, mutual: 1, nonce }) + "\n"));
       socket.on("data", (chunk: Buffer) => {
         try {
           if (buffer.length + chunk.length > 1024 * 1024) throw Error("oversized frame");
@@ -47,16 +47,22 @@ export async function callDaemon(directory: string, request: Request): Promise<R
             if (typeof msg?.proof !== "string" || !/^[a-f0-9]{64}$/.test(msg.proof) ||
                 !timingSafeEqual(proof, Buffer.from(msg.proof, "hex"))) throw Error("untrusted daemon");
             verified = true;
-            socket.write(JSON.stringify({ id: nonce, request }) + "\n");
+            if (msg.challenge !== undefined && (typeof msg.challenge !== "string" || !/^[a-f0-9]{32}$/.test(msg.challenge)))
+              throw Error("invalid challenge");
+            if (("profileId" in request || request.method === "pollAccount") && !msg.challenge) throw Error("daemon lacks process protocol");
+            const clientProof = msg.challenge && createHmac("sha256", key)
+              .update("vanta-client-v1:" + nonce + ":" + msg.challenge).digest("hex");
+            socket.write(JSON.stringify({ id: nonce, request, clientProof }) + "\n");
           } else {
             if (msg?.id !== nonce) throw Error("invalid request id");
-            resolve(decodeReply(msg));
+            const reply = decodeReply(msg, "profileId" in request ? request.profileId : undefined);
+            resolve(request.method === "pollAccount" && reply.ok ? { ...reply, openAccount: msg.openAccount === true } : reply);
             socket.destroy();
           }
         } catch { socket.destroy(Error("invalid daemon response")); }
       });
       socket.on("error", reject);
       socket.on("close", () => { clearTimeout(timer); reject(Error("daemon closed")); });
-    });
+    }).finally(() => key.fill(0));
   } catch { return { ok: false, error: "unavailable" }; }
 }
