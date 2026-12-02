@@ -56,12 +56,14 @@ fn main() {
     while !dir.join("helper.ready").exists() {
         thread::sleep(Duration::from_millis(5));
     }
-    let config = if runtime.contains("\"schema_version\":1") && mode != "old-kernel" {
-        ",\"fingerprintVersion\":1"
-    } else {
-        ""
-    };
-    println!("{{\"ready\":\"{id}\",\"pid\":{pid}{config}}}");
+    let mut flags = String::new();
+    if runtime.contains("\"schema_version\":1") && mode != "old-kernel" {
+        flags.push_str(",\"fingerprintVersion\":1");
+    }
+    if runtime.contains("\"webrtcPolicyVersion\":1") && mode != "legacy-webrtc" {
+        flags.push_str(",\"webrtcPolicyVersion\":1");
+    }
+    println!("{{\"ready\":\"{id}\",\"pid\":{pid}{flags}}}");
     io::stdout().flush().unwrap();
     println!("{{\"account\":\"{id}\",\"pid\":{pid}}}");
     io::stdout().flush().unwrap();

@@ -1,4 +1,4 @@
-import type { Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary, Reply, Request, Snapshot, SyncState } from "./contracts";
+import type { Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary, ProfileUserAgent, Reply, Request, Snapshot, SyncState } from "./contracts";
 
 function record(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
@@ -29,16 +29,36 @@ export function profileId(v: unknown): string | undefined {
 function fields(v: unknown, allowed: string[]): v is Record<string, unknown> {
   return record(v) && !Array.isArray(v) && Object.keys(v).every(key => allowed.includes(key));
 }
+function userAgentIdentity(v: unknown): ProfileUserAgent | undefined {
+  if (!fields(v, ["product_version", "platform", "chromium_major"])) return;
+  const { product_version, platform, chromium_major } = v;
+  if (typeof product_version !== "string" || product_version.length > 32 ||
+      !/^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,3}$/.test(product_version) ||
+      (platform !== "macOS" && platform !== "Windows") ||
+      typeof chromium_major !== "number" || !Number.isSafeInteger(chromium_major) ||
+      chromium_major < 1) return;
+  return { product_version, platform, chromium_major };
+}
 function runtimePreferences(v: unknown): ProfilePreferences | undefined {
-  if (!fields(v, ["schema_version", "languages", "timezone", "webrtc_policy"]) ||
+  if (!fields(v, ["schema_version", "languages", "timezone", "webrtc_policy", "user_agent", "font_families"]) ||
       v.schema_version !== 1) return;
-  const { languages, timezone, webrtc_policy } = v;
+  const { languages, timezone, webrtc_policy, font_families } = v;
   if (languages != null && (!Array.isArray(languages) || languages.length < 1 || languages.length > 8 ||
       !languages.every(tag => typeof tag === "string" && tag.length <= 35 && /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(tag)))) return;
   if (timezone != null && (typeof timezone !== "string" || timezone.length > 64 ||
       !/^(?:UTC|[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)+)$/.test(timezone))) return;
-  if (webrtc_policy != null && webrtc_policy !== "default" && webrtc_policy !== "proxy_only") return;
-  return { schema_version: 1, languages, timezone, webrtc_policy };
+  if (webrtc_policy != null && webrtc_policy !== "default" &&
+      webrtc_policy !== "proxy_only" && webrtc_policy !== "disabled") return;
+  const user_agent = v.user_agent == null ? v.user_agent : userAgentIdentity(v.user_agent);
+  if (v.user_agent != null && user_agent === undefined) return;
+  if (font_families != null && (!Array.isArray(font_families) || font_families.length > 64 ||
+      !font_families.every(family => typeof family === "string" && family.trim() &&
+          Buffer.byteLength(family, "utf8") <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(family)))) return;
+  return {
+    schema_version: 1, languages, timezone, webrtc_policy,
+    ...(user_agent === undefined ? {} : { user_agent }),
+    ...(font_families === undefined ? {} : { font_families }),
+  };
 }
 function proxyConfig(v: unknown): ProfileProxy | undefined {
   if (!fields(v, ["scheme", "host", "port", "username", "password"])) return;

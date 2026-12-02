@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, invokeProcess, SessionError, subscribeOpenAccount } from "./ipc";
-import type { ProfileProcess, ProfileSummary, Snapshot } from "./ipc";
+import type { ProfileProcess, ProfileRuntimeInput, ProfileSummary, Snapshot } from "./ipc";
 import { Account } from "./pages/Account";
 import { Bookmarks } from "./pages/Bookmarks";
 import { Extensions } from "./pages/Extensions";
@@ -196,7 +196,9 @@ export function App() {
     }
   }
 
-  function handleSaveProfile(profile: ProfileSummary) {
+  async function handleSaveProfile(profile: ProfileSummary, runtime: ProfileRuntimeInput) {
+    const ok = await run(api => api.setProfileRuntime(profile.id, runtime));
+    if (!ok) return false;
     setLocalProfiles(prev => {
       const exists = prev.some(p => p.id === profile.id);
       const next = exists ? prev.map(p => (p.id === profile.id ? profile : p)) : [profile, ...prev];
@@ -208,7 +210,8 @@ export function App() {
       return next;
     });
     setPage("profiles");
-    notify(`环境「${profile.name}」已保存，可直接点击启动。`);
+    notify(`环境「${profile.name}」内核运行时配置已写入凭据库，下次启动生效。`);
+    return true;
   }
 
   function openEditor(profile: ProfileSummary | null) {
@@ -387,6 +390,7 @@ export function App() {
           <ProfileEditor
             key={editing?.id ?? "new"}
             initial={editing}
+            busy={busy}
             onSave={handleSaveProfile}
             onNotify={notify}
           />

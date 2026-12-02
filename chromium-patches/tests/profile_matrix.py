@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 REPO = Path(__file__).resolve().parents[2]
@@ -131,11 +131,18 @@ async function mediaPermissions() {
 
 async function ice() {
   const endpoints = await (await fetch("/rtc?" + new URLSearchParams({mode, marker}))).json();
-  const pc = new RTCPeerConnection({iceServers: [
+  const iceServers = [
     {urls: "stun:127.0.0.1:" + endpoints.stun},
     {urls: "turn:127.0.0.1:" + endpoints.turn + "?transport=udp", username: "probe", credential: "probe"},
-  ]});
+    {urls: "turn:127.0.0.1:" + endpoints.tcp + "?transport=tcp", username: "probe", credential: "probe"},
+  ];
+  if (endpoints.tunnel) iceServers.push({
+    urls: "turn:" + endpoints.tunnel + "?transport=tcp", username: "probe", credential: "probe"
+  });
+  const pc = new RTCPeerConnection({iceServers});
   const types = [];
+  const errors = [];
+  pc.onicecandidateerror = event => errors.push(event.errorCode);
   const gathered = new Promise(resolve => {
     pc.onicecandidate = ({candidate}) => {
       if (!candidate) resolve(true);
@@ -147,7 +154,7 @@ async function ice() {
   try {
     pc.createDataChannel("profile-matrix");
     await pc.setLocalDescription(await pc.createOffer());
-    return {complete: await gathered, types};
+    return {complete: await gathered, types, errors};
   } finally {
     pc.close();
   }
@@ -169,6 +176,43 @@ async function report() {
 report();
 """
 
+DENIED_WORKER = r"""
+const worker = new Worker("/worker");
+worker.onmessage = ({data}) => fetch("/result" + location.search, {
+  method: "POST", body: JSON.stringify(data),
+});
+"""
+
+REDIRECT_PAGE = r"""
+const worker = new Worker("/redirecting-worker");
+worker.onmessage = ({data}) => fetch("/result" + location.search, {
+  method: "POST", body: JSON.stringify(data),
+});
+"""
+
+REDIRECT_WORKER = r"""
+Promise.all([fetch("/worker-redirect?target=self"),
+             fetch("/worker-redirect?target=cross", {mode: "no-cors"})]).then(
+  () => postMessage({finished: true}), error => postMessage({error: error.name}));
+"""
+
+FONT_PROBE = r"""
+async function report() {
+  const allowed = new URL(location.href).searchParams.get("family");
+  let permission;
+  let result;
+  try {
+    permission = (await navigator.permissions.query({name: "local-fonts"})).state;
+    const fonts = await window.queryLocalFonts();
+    result = {permission, count: fonts.length, different: fonts.some(font => font.family !== allowed)};
+  } catch (error) {
+    result = {permission, error: error.name, reason: error.message};
+  }
+  await fetch("/result" + location.search, {method: "POST", body: JSON.stringify(result)});
+}
+addEventListener("load", report, {once: true});
+"""
+
 
 @dataclass(frozen=True)
 class Configuration:
@@ -176,12 +220,13 @@ class Configuration:
     languages: tuple[str, ...]
     timezone: str
     offsets: tuple[int, int]
-    proxy_only: bool
+    webrtc_policy: str
+    product_version: str
 
 
 PROFILES = (
-    Configuration("alpha", ("fr-CA", "es"), "America/Toronto", (300, 240), False),
-    Configuration("beta", ("ja-JP", "de"), "Asia/Tokyo", (-540, -540), True),
+    Configuration("alpha", ("fr-CA", "es"), "America/Toronto", (300, 240), "default", "1.2.0"),
+    Configuration("beta", ("ja-JP", "de"), "Asia/Tokyo", (-540, -540), "proxy_only", "2.1.0"),
 )
 HEADER_NAMES = (
     "user-agent", "accept-language", "sec-ch-ua", "sec-ch-ua-platform",
@@ -213,7 +258,6 @@ class ProbeServer(ThreadingHTTPServer):
         self.requests = []
         self.cache_hits = 0
         self.endpoints = {}
-        self.missing_client_hints = set()
 
     def wait(self, key):
         with self.received:
@@ -226,7 +270,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send(self, content, mime="text/plain; charset=utf-8", max_age=0, hints=False):
+    def send(self, content, mime="text/plain; charset=utf-8", max_age=0, hints=False, policy=None):
         data = content.encode()
         self.send_response(200)
         self.send_header("Content-Type", mime)
@@ -235,6 +279,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
         if hints:
             self.send_header("Accept-CH", "Sec-CH-UA-Arch, Sec-CH-UA-Bitness, "
                              "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version")
+        if policy:
+            self.send_header("Permissions-Policy", policy)
         self.end_headers()
         self.wfile.write(data)
 
@@ -261,6 +307,29 @@ class ProbeHandler(BaseHTTPRequestHandler):
                 observe("worker").then(result => postMessage(result),
                   error => postMessage({error: error.name}));
                 """, "text/javascript", hints=True)
+        elif url.path == "/deny-worker-hints":
+            deny = ", ".join(name.removeprefix("sec-") + "=()"
+                             for name in HEADER_NAMES if name.startswith("sec-ch-"))
+            self.send(f"<!doctype html><script>{DENIED_WORKER}</script>", "text/html", policy=deny)
+        elif url.path == "/worker-redirect-page":
+            self.send(f"<!doctype html><script>{REDIRECT_PAGE}</script>", "text/html", hints=True,
+                      policy="ch-ua-arch=*")
+        elif url.path == "/redirecting-worker":
+            self.send(REDIRECT_WORKER, "text/javascript", policy="ch-ua-arch=*")
+        elif url.path == "/worker-redirect":
+            target, = query["target"]
+            self.record(url.path + "/" + target)
+            host = "localhost" if target == "cross" else "127.0.0.1"
+            self.send_response(302)
+            self.send_header("Location", f"http://{host}:{self.server.server_port}/worker-landing/{target}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        elif url.path in ("/worker-landing/self", "/worker-landing/cross"):
+            self.record(url.path)
+            self.send("ok")
+        elif url.path == "/font-probe":
+            self.record(url.path)
+            self.send(f"<!doctype html><script>{FONT_PROBE}</script>", "text/html")
         elif url.path == "/headers":
             self.send(json.dumps(self.fields()), "application/json", hints=True)
         elif url.path == "/rtc":
@@ -313,12 +382,44 @@ class IceListener(socketserver.UDPServer):
         return self.server_address[1]
 
 
+class TcpIngress(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.server.connections.set()
+
+
+class TcpListener(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), TcpIngress)
+        self.connections = threading.Event()
+
+    @property
+    def port(self):
+        return self.server_address[1]
+
+
 class ProxyProbe(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
     def do_CONNECT(self):
-        self.reject()
+        tunnel = self.server.tunnels.get(self.path)
+        if tunnel is None:
+            self.reject()
+            return
+        connected, observed = tunnel
+        connected.set()
+        self.send_response_only(200, "Connection Established")
+        self.end_headers()
+        self.connection.settimeout(2)
+        try:
+            # Confirm a TURN Allocate request, not just a successful CONNECT.
+            header = self.rfile.read(20)
+            if len(header) == 20 and header[:2] == b"\x00\x03" and header[4:8] == b"\x21\x12\xa4\x42":
+                observed.set()
+        except (ConnectionError, TimeoutError):
+            pass
 
     def do_GET(self):
         self.reject()
@@ -378,12 +479,14 @@ def wait_daemon(root, process):
 
 def runtime(config, proxy):
     return {
-        "proxy": proxy if config.proxy_only else None,
+        "proxy": proxy if config.webrtc_policy != "default" else None,
         "fingerprint": {
             "schema_version": 1,
             "languages": config.languages,
             "timezone": config.timezone,
-            "webrtc_policy": "proxy_only" if config.proxy_only else "default",
+            "webrtc_policy": config.webrtc_policy,
+            "user_agent": {"platform": "macOS", "chromium_major": 159,
+                           "product_version": config.product_version},
         },
     }
 
@@ -405,16 +508,11 @@ def brands(value, field):
     return [{"brand": json.loads(m[1]), "version": json.loads(m[2])} for m in matches]
 
 
-def check_headers(headers, observed, config, source, missing, detailed=False):
+def check_headers(headers, observed, config, source, detailed=False):
     check_language(headers, config)
     require(headers["user-agent"] == observed["userAgent"], f"{config.marker}: UA header mismatch")
     hints = observed["hints"]
     require(hints and hints["platform"] == "macOS", "native macOS Client Hints missing")
-    if source in ("worker", "/worker") and all(headers[name] is None for name in
-            ("sec-ch-ua", "sec-ch-ua-platform", "sec-ch-ua-mobile")):
-        # The pinned WorkerFetchContext omits UA-CH on some requests.
-        missing.add(source)
-        return
     require(brands(headers["sec-ch-ua"], source) == hints["brands"], "UA brand header mismatch")
     require(headers["sec-ch-ua-platform"] == '"macOS"', "UA platform header mismatch")
     require(headers["sec-ch-ua-mobile"] == ("?1" if hints["mobile"] else "?0"),
@@ -428,9 +526,16 @@ def check_headers(headers, observed, config, source, missing, detailed=False):
                     f"UA {header} header mismatch")
 
 
-def check_observations(result, config, missing):
+def check_observations(result, config):
     require("error" not in result, f"{config.marker}: probe page error ({result.get('error')})")
     main = result["main"]
+    require(main["userAgent"].endswith(" Vanta/" + config.product_version)
+            and re.search(r"\bChrome/159\.", main["userAgent"]),
+            f"{config.marker}: incorrect Vanta identity or Chromium engine version")
+    for brands, expected in (("brands", config.product_version.split('.')[0]),
+                             ("fullVersionList", config.product_version)):
+        require({"brand": "Vanta", "version": expected} in main["hints"][brands],
+                f"{config.marker}: Vanta identity missing from Client Hints")
     for context in ("main", "frame", "worker"):
         observed = result[context]
         require(observed["languages"] == list(config.languages), f"{config.marker}: {context} languages")
@@ -444,32 +549,76 @@ def check_observations(result, config, missing):
                     "screen parameters disagree between documents")
         # High-entropy request headers require origin opt-in and delegation to
         # cross-site frames. Test the default low-entropy set on that frame.
-        check_headers(observed["headers"], observed, config, context, missing, detailed=context != "frame")
+        check_headers(observed["headers"], observed, config, context, detailed=context != "frame")
     permissions = result["media"]["permissions"]
     require(not result["media"]["exposedInput"] and all(v != "granted" for v in permissions.values()),
             "profile inherited permission or exposed an input label without consent")
 
 
-def browse(browser, profile, server, config, mode, listeners):
+def navigate(browser, profile, url):
+    subprocess.run([browser, f"--user-data-dir={profile}", url],
+                   check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def browse(browser, profile, server, config, mode, endpoints):
     key = config.marker, mode
-    server.endpoints[key] = {"stun": listeners[0].port, "turn": listeners[1].port}
+    server.endpoints[key] = endpoints
     query = f"marker={config.marker}&mode={mode}"
     offset = len(server.requests)
-    subprocess.run([browser, f"--user-data-dir={profile}", f"{server.origin}/probe?{query}"],
-                   check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    navigate(browser, profile, f"{server.origin}/probe?{query}")
     result = server.wait(key)
-    check_observations(result, config, server.missing_client_hints)
+    check_observations(result, config)
     with server.received:
         for path in ("/probe", "/frame", "/worker"):
             headers = [fields for actual, fields in server.requests[offset:] if actual == path]
             require(len(headers) == 1, f"{config.marker}: expected one real {path} request")
-            check_headers(headers[0], result["main"], config, path, server.missing_client_hints)
+            check_headers(headers[0], result["main"], config, path, detailed=path == "/worker")
     cookie = result["storage"]["cookie"]
     for context in ("main", "worker"):
         cookies = (result[context]["headers"]["cookie"] or "").split("; ")
         require(next((item for item in cookies if item.startswith("vanta-matrix=")), None) == cookie,
                 f"{config.marker}: {context} HTTP cookie disagrees with the profile")
     return result
+
+
+def check_worker_policy(browser, profile, server):
+    offset = len(server.requests)
+    navigate(browser, profile, f"{server.origin}/deny-worker-hints?marker=alpha&mode=policy")
+    observed = server.wait(("alpha", "policy"))
+    require("headers" in observed, "permission-policy page did not read a Worker response")
+    with server.received:
+        requests = [fields for path, fields in server.requests[offset:] if path == "/worker"]
+    require(len(requests) == 1, "permission-policy page did not load a Worker script")
+    for headers in [requests[0], observed["headers"]]:
+        require(all(value is None for name, value in headers.items() if name.startswith("sec-ch-ua")),
+                "Worker request ignored a Client Hints Permissions-Policy denial")
+
+
+def check_worker_redirect(browser, profile, server):
+    offset = len(server.requests)
+    navigate(browser, profile, f"{server.origin}/worker-redirect-page?marker=alpha&mode=redirect")
+    observed = server.wait(("alpha", "redirect"))
+    require(observed.get("finished"), f"Worker redirects did not finish ({observed.get('error')})")
+    with server.received:
+        requests = dict(server.requests[offset:])
+    for target in ("self", "cross"):
+        require(requests[f"/worker-redirect/{target}"]["sec-ch-ua-arch"] is not None,
+                "Worker omitted opted-in architecture on the original request")
+    require(requests["/worker-landing/self"]["sec-ch-ua-arch"] ==
+            requests["/worker-redirect/self"]["sec-ch-ua-arch"],
+            "same-origin Worker redirect lost the origin's opted-in UA hint")
+    require(requests["/worker-landing/cross"]["sec-ch-ua-arch"] is None,
+            "cross-origin Worker redirect leaked the first origin's opted-in UA hint")
+
+
+def grant_fixture_font_access(profile, origin):
+    # The fixture emulates a remembered site grant in this disposable profile.
+    # Other origins and the user's Chromium preferences are unaffected.
+    path = profile / "Default/Preferences"
+    prefs = json.loads(path.read_text())
+    site_permissions = prefs.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {})
+    site_permissions.setdefault("local_fonts", {})[origin + ",*"] = {"setting": 1}
+    path.write_text(json.dumps(prefs))
 
 
 def media_salt(profile, origin):
@@ -494,6 +643,7 @@ def verify_privacy_matrix(browser, daemon):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vt402-", dir="/tmp"))) / "ipc"
         server = stack.enter_context(running_server(ProbeServer()))
         proxy = stack.enter_context(running_server(ThreadingHTTPServer(("127.0.0.1", 0), ProxyProbe)))
+        proxy.tunnels = {}
         env = dict(os.environ, VANTA_IPC_DIR=str(root), VANTA_BROWSER_MODE="custom", VANTA_BROWSER_BIN=str(browser))
         process = subprocess.Popen([daemon, "--parent-stdio"], env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -517,30 +667,47 @@ def verify_privacy_matrix(browser, daemon):
                     "profiles share a directory or process")
 
             def probe(index, mode, overrides=None):
-                with running_server(IceListener()) as stun, running_server(IceListener()) as turn:
-                    result = browse(browser, paths[index], server, overrides or PROFILES[index], mode, (stun, turn))
-                    packets = (stun.packets, turn.packets)
-                return result, packets
+                config = overrides or PROFILES[index]
+                with ExitStack() as listeners:
+                    stun = listeners.enter_context(running_server(IceListener()))
+                    turn = listeners.enter_context(running_server(IceListener()))
+                    tcp = listeners.enter_context(running_server(TcpListener()))
+                    endpoints = {"stun": stun.port, "turn": turn.port, "tcp": tcp.port}
+                    connected = threading.Event()
+                    proxied = threading.Event()
+                    if config.webrtc_policy != "default":
+                        name = f"turn-matrix-{secrets.token_hex(6)}.invalid:{tcp.port}"
+                        endpoints["tunnel"] = name
+                        proxy.tunnels[name] = connected, proxied
+                    result = browse(browser, paths[index], server, config, mode, endpoints)
+                    direct = (bool(stun.packets), bool(turn.packets), tcp.connections.is_set())
+                return result, direct, (connected.is_set(), proxied.is_set())
 
-            first, positive = probe(0, "write")
-            require(all(p > 0 for p in positive), "missing UDP positive control for local STUN or TURN")
+            first, positive, tunneled = probe(0, "write")
+            require(all(positive) and not any(tunneled),
+                    "missing direct positive control for STUN UDP, TURN UDP or TURN TCP")
             check_write(first["storage"], PROFILES[0])
-            second, restricted = probe(1, "read")
+            second, restricted, tunneled = probe(1, "read")
             require(not any(restricted) and not second["ice"]["types"],
-                    "restricted profile attempted direct UDP or emitted candidates in the loopback check")
+                    "proxy_only attempted a direct route or emitted candidates in the loopback check")
+            require(all(tunneled), "proxy_only TCP TURN did not complete the local proxy probe "
+                    f"(CONNECT={tunneled[0]}, payload={tunneled[1]}, ICE errors={second['ice']['errors']})")
             for key in ("cookie", "local", "indexedDB", "cacheStorage"):
                 require(second["storage"][key] is None, f"cross-profile leak in {key}")
             require(first["storage"]["httpCache"] != second["storage"]["httpCache"],
                     "second profile reused the first profile's HTTP cache")
-            written, _ = probe(1, "write")
+            written, _, _ = probe(1, "write")
             check_write(written["storage"], PROFILES[1])
-            repeat, _ = probe(0, "read")
+            repeat, _, _ = probe(0, "read")
             check_write(repeat["storage"], PROFILES[0])
             require(first["storage"]["httpCache"] == repeat["storage"]["httpCache"]
                     and second["storage"]["httpCache"] == written["storage"]["httpCache"]
                     and server.cache_hits == 2, "missing HTTP cache reuse within each profile")
+            check_worker_policy(browser, paths[0], server)
+            check_worker_redirect(browser, paths[0], server)
 
-            updated = replace(PROFILES[1], languages=("fr-FR", "en"), timezone="Europe/Paris", offsets=(-60, -120))
+            updated = replace(PROFILES[1], languages=("fr-FR", "en"), timezone="Europe/Paris",
+                              offsets=(-60, -120), webrtc_policy="disabled", product_version="3.2.1")
             invalid = runtime(updated, address)
             invalid["fingerprint"]["schema_version"] = 2
             require(daemon_rpc(root, "setProfileRuntime", profileId=ids[1], input=invalid)
@@ -549,14 +716,15 @@ def verify_privacy_matrix(browser, daemon):
                     "replacement runtime was not saved")
             existing = daemon_rpc(root, "startProfile", profileId=ids[1])
             require(existing["ok"] and existing["process"] == processes[1], "runtime save restarted a live profile")
-            observed, _ = probe(1, "read")
+            observed, _, _ = probe(1, "read")
             check_write(observed["storage"], PROFILES[1])
             require(daemon_rpc(root, "stopProfile", profileId=ids[1])["ok"], "profile stops before reconfiguration")
             relaunched = daemon_rpc(root, "startProfile", profileId=ids[1])
             require(relaunched["ok"] and relaunched["process"]["generation"] != processes[1]["generation"],
                     "profile did not start a new generation")
-            observed, packets = probe(1, "read", updated)
-            require(not any(packets), "WebRTC routing restriction lost after restart")
+            observed, routes, tunneled = probe(1, "read", updated)
+            require(not any(routes) and not any(tunneled) and not observed["ice"]["types"],
+                    "disabled allowed ICE candidates, direct transport or proxy tunnelling")
             check_write(observed["storage"], PROFILES[1])
 
             for profile_id in ids:
@@ -564,6 +732,36 @@ def verify_privacy_matrix(browser, daemon):
                 require(stopped["ok"] and stopped["process"]["status"] == "stopped", "stopProfile failed")
             require(media_salt(paths[0], server.origin) != media_salt(paths[1], server.origin),
                     "native media pseudonym salts were shared")
+
+            # This second pass uses the same two directories. Site permission is
+            # granted only to the fixture origin so the native cache is tested.
+            for index, config, families in [(0, PROFILES[0], ["Helvetica"]),
+                                            (1, updated, ["Menlo"]),
+                                            (1, updated, [])]:
+                grant_fixture_font_access(paths[index], server.origin)
+                settings = runtime(config, address)
+                settings["fingerprint"]["font_families"] = families
+                configured = daemon_rpc(root, "setProfileRuntime", profileId=ids[index], input=settings)
+                require(configured["ok"], "failed to save Local Font Access allowlist")
+                launched = daemon_rpc(root, "startProfile", profileId=ids[index])
+                require(launched["ok"], "failed to launch Local Font Access probe")
+                query = urlencode({"marker": config.marker, "mode": "fonts",
+                                   "family": families[0] if families else ""})
+                offset = len(server.requests)
+                navigate(browser, paths[index], f"{server.origin}/font-probe?{query}")
+                try:
+                    fonts = server.wait((config.marker, "fonts"))
+                except RuntimeError as error:
+                    with server.received:
+                        loaded = any(path == "/font-probe" for path, _ in server.requests[offset:])
+                    raise RuntimeError(f"{error} (font probe document requested: {loaded})") from error
+                require(fonts.get("permission") == "granted" and not fonts.get("error"),
+                        f"{config.marker}: Local Font Access permission={fonts.get('permission')}, "
+                        f"error={fonts.get('error')}, reason={fonts.get('reason')}")
+                require(bool(fonts["count"]) == bool(families) and not fonts["different"],
+                        f"{config.marker}: exposed font names outside the configured allowlist")
+                require(daemon_rpc(root, "stopProfile", profileId=ids[index])["ok"],
+                        "failed to stop Local Font Access probe")
         finally:
             process.stdin.close()
             try:
@@ -574,10 +772,8 @@ def verify_privacy_matrix(browser, daemon):
             for profile_id in saved:
                 subprocess.run([daemon, "clear-runtime", profile_id], env=env, check=True, timeout=10,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("Two real custom profiles passed locale, native UA, storage, media salts, "
-          "local UDP restrictions and settings-on-restart checks.")
-    if server.missing_client_hints:
-        raise RuntimeError("native UA-CH missing on " + ", ".join(sorted(server.missing_client_hints)))
+    print("Two real custom profiles passed locale, UA and Worker Client Hints, Local Font Access, "
+          "storage, media salts, both WebRTC policies and settings-on-restart checks.")
 
 
 def main():

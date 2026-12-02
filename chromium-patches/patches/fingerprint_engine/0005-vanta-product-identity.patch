@@ -1,0 +1,204 @@
+diff --git a/components/embedder_support/BUILD.gn b/components/embedder_support/BUILD.gn
+--- a/components/embedder_support/BUILD.gn
++++ b/components/embedder_support/BUILD.gn
+@@ -63,6 +63,9 @@
+     "//third_party/blink/public/common:headers",
+     "//ui/base",
+   ]
++  if (is_mac || is_win) {
++    deps += [ "//vanta/fingerprint_engine:runtime" ]
++  }
+ }
+ 
+ source_set("unit_tests") {
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -30,6 +30,10 @@
+ #include "net/http/http_util.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#include "vanta/fingerprint_engine/profile_preferences.h"
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <windows.h>
+@@ -483,6 +487,11 @@
+ }
+ 
+ std::string GetUserAgent() {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (auto product_version = vanta::ProductVersion(); !product_version.empty()) {
++    return base::StrCat({GetUserAgentInternal(), " Vanta/", product_version});
++  }
++#endif
+   std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
+   if (custom_ua.has_value()) {
+     return custom_ua.value();
+@@ -634,10 +643,18 @@
+ 
+ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+   blink::UserAgentMetadata metadata;
++  std::optional<blink::UserAgentBrandVersion> product_major;
++  std::optional<blink::UserAgentBrandVersion> product_full;
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (auto version = vanta::ProductVersion(); !version.empty()) {
++    product_major.emplace("Vanta", std::string(version.substr(0, version.find('.'))));
++    product_full.emplace("Vanta", std::string(version));
++  }
++#endif
+ 
+   // Low entropy client hints.
+   metadata.brand_version_list =
+-      GetUserAgentBrandMajorVersionListInternal(std::nullopt);
++      GetUserAgentBrandMajorVersionListInternal(product_major);
+   metadata.mobile = GetMobileBitForUAMetadata();
+   metadata.platform = GetPlatformForUAMetadata();
+ 
+@@ -647,8 +664,7 @@
+   // to populate and send only the low entropy client hints.
+   // Notes: Sending low entropy hints with empty values may cause requests being
+   // blocked by web application firewall software, etc.
+-  std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
+-  if (custom_ua.has_value()) {
++  if (!product_full && GetUserAgentFromCommandLine().has_value()) {
+     return base::FeatureList::IsEnabled(blink::features::kUACHOverrideBlank)
+                ? blink::UserAgentMetadata()
+                : metadata;
+@@ -660,7 +676,7 @@
+ 
+   // High entropy client hints.
+   metadata.brand_full_version_list =
+-      GetUserAgentBrandFullVersionListInternal(std::nullopt);
++      GetUserAgentBrandFullVersionListInternal(product_full);
+   metadata.full_version = std::string(version_info::GetVersionNumber());
+   metadata.architecture = GetCpuArchitecture();
+   metadata.model = BuildModelInfo();
+diff --git a/vanta/fingerprint_engine/BUILD.gn b/vanta/fingerprint_engine/BUILD.gn
+--- a/vanta/fingerprint_engine/BUILD.gn
++++ b/vanta/fingerprint_engine/BUILD.gn
+@@ -3,5 +3,8 @@
+     "profile_preferences.cc",
+     "profile_preferences.h",
+   ]
+-  deps = [ "//base" ]
++  deps = [
++    "//base",
++    "//base/version_info",
++  ]
+ }
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -5,9 +5,12 @@
+ #include <string_view>
+ 
+ #include "base/command_line.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "base/version.h"
++#include "base/version_info/version_info.h"
+ #include "build/build_config.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -18,6 +21,36 @@
+ 
+ namespace vanta {
+ namespace {
++
++std::string& ConfiguredProductVersion() {
++  static base::NoDestructor<std::string> version;
++  return *version;
++}
++
++const std::string* ValidProductVersion(const base::DictValue& identity) {
++#if BUILDFLAG(IS_MAC)
++  constexpr std::string_view kPlatform = "macOS";
++#elif BUILDFLAG(IS_WIN)
++  constexpr std::string_view kPlatform = "Windows";
++#else
++  constexpr std::string_view kPlatform;
++#endif
++  if (identity.size() != 3 || kPlatform.empty() ||
++      identity.FindInt("chromium_major") !=
++          version_info::GetMajorVersionNumberAsInt()) {
++    return nullptr;
++  }
++  const auto* platform = identity.FindString("platform");
++  const auto* raw = identity.FindString("product_version");
++  if (!platform || *platform != kPlatform || !raw || raw->size() > 32) {
++    return nullptr;
++  }
++  const base::Version version(*raw);
++  return version.IsValid() && version.components().size() <= 4 &&
++                 version.GetString() == *raw
++             ? raw
++             : nullptr;
++}
+ 
+ bool IsLanguageTag(std::string_view tag) {
+   if (tag.empty() || tag.size() > 35) {
+@@ -63,6 +96,10 @@
+ 
+ }  // namespace
+ 
++std::string_view ProductVersion() {
++  return ConfiguredProductVersion();
++}
++
+ bool ApplyProfilePreferences(const base::DictValue& profile,
+                              const base::DictValue* proxy) {
+   if (profile.FindInt("schema_version") != 1) {
+@@ -70,7 +107,16 @@
+   }
+   for (const auto [name, value] : profile) {
+     if (name != "schema_version" && name != "languages" && name != "timezone" &&
+-        name != "webrtc_policy") {
++        name != "webrtc_policy" && name != "user_agent") {
++      return false;
++    }
++  }
++
++  const std::string* product = nullptr;
++  if (const auto* value = profile.Find("user_agent"); value && !value->is_none()) {
++    const auto* identity = value->GetIfDict();
++    product = identity ? ValidProductVersion(*identity) : nullptr;
++    if (!product) {
+       return false;
+     }
+   }
+@@ -119,6 +165,9 @@
+ 
+   auto* command_line = base::CommandLine::ForCurrentProcess();
+   command_line->AppendSwitch("vanta-worker-ua-ch");
++  if (product) {
++    ConfiguredProductVersion() = *product;
++  }
+   // Use ChromeCommandLinePrefStore to feed the existing profile language and
+   // WebRTC preferences into renderer initialization and NetworkContextParams.
+   // Only these public preferences are projected from the inherited snapshot.
+diff --git a/vanta/fingerprint_engine/profile_preferences.h b/vanta/fingerprint_engine/profile_preferences.h
+--- a/vanta/fingerprint_engine/profile_preferences.h
++++ b/vanta/fingerprint_engine/profile_preferences.h
+@@ -1,5 +1,7 @@
+ #ifndef VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_
+ #define VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_
++
++#include <string_view>
+ 
+ namespace base {
+ class DictValue;
+@@ -11,5 +13,9 @@
+ bool ApplyProfilePreferences(const base::DictValue& profile,
+                              const base::DictValue* proxy);
+ 
++// Only the browser keeps the configured product identity. Chromium's native
++// UserAgentMetadata transport carries the derived value to other processes.
++std::string_view ProductVersion();
++
+ }  // namespace vanta
+ #endif  // VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_

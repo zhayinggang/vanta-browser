@@ -1,9 +1,10 @@
 import { useState } from "react";
-import type { ProfileSummary } from "../ipc";
+import type { ProfileProxy, ProfileRuntimeInput, ProfileSummary, ProfileUserAgent } from "../ipc";
 
 interface Props {
   initial: ProfileSummary | null;
-  onSave(profile: ProfileSummary): void;
+  busy: boolean;
+  onSave(profile: ProfileSummary, runtime: ProfileRuntimeInput): Promise<boolean>;
   onNotify(message: string): void;
 }
 
@@ -12,6 +13,16 @@ const GPUS = [
   "ANGLE (NVIDIA GeForce RTX 4060 Direct3D11)",
   "ANGLE (Apple, Apple M2, OpenGL 4.1)",
   "ANGLE (Intel(R) Iris(R) Xe Graphics Direct3D11)",
+];
+
+const TIMEZONES = [
+  "America/Los_Angeles",
+  "America/New_York",
+  "Europe/Berlin",
+  "Europe/London",
+  "Asia/Tokyo",
+  "Asia/Singapore",
+  "Asia/Shanghai",
 ];
 
 function createProfileUuid(): string {
@@ -25,7 +36,7 @@ function createProfileUuid(): string {
   });
 }
 
-export function ProfileEditor({ initial, onSave, onNotify }: Props) {
+export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
   const [tab, setTab] = useState<"basic" | "fingerprint" | "isolation">("basic");
   const [name, setName] = useState(initial?.name ?? "US-Store-01");
   const [bookmarkMode, setBookmarkMode] = useState<"account_shared" | "profile_isolated">(
@@ -33,20 +44,110 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
   );
   const [seedIdx, setSeedIdx] = useState(0);
   const [gpuIdx, setGpuIdx] = useState(0);
-  const [proto, setProto] = useState("SOCKS5");
+
+  // Real runtime IPC fields (wired to window.vanta.setProfileRuntime)
+  const [proto, setProto] = useState<"direct" | "http" | "https" | "socks5">("direct");
   const [proxyHost, setProxyHost] = useState("");
+  const [proxyPort, setProxyPort] = useState("8080");
+  const [proxyUser, setProxyUser] = useState("");
+  const [proxyPass, setProxyPass] = useState("");
+
+  const [languagesText, setLanguagesText] = useState("en-US, en");
+  const [timezone, setTimezone] = useState("America/Los_Angeles");
+  const [webrtcPolicy, setWebrtcPolicy] = useState<"default" | "proxy_only" | "disabled">("default");
+
+  const [uaEnabled, setUaEnabled] = useState(false);
+  const [uaProductVersion, setUaProductVersion] = useState("1.2.0");
+  const [uaPlatform, setUaPlatform] = useState<"macOS" | "Windows">("macOS");
+  const [uaChromiumMajor, setUaChromiumMajor] = useState("159");
+
+  const [fontMode, setFontMode] = useState<"native" | "allowlist" | "empty">("native");
+  const [fontListText, setFontListText] = useState("Helvetica, Menlo");
 
   function randomize() {
     setSeedIdx(i => (i + 1) % SEEDS.length);
     setGpuIdx(i => (i + 1) % GPUS.length);
-    onNotify("已基于真实设备指纹库重新生成一致的 7 维参数。");
+    onNotify("已基于真实设备指纹库重新生成 Seed 与硬件参数预览。");
   }
 
-  function handleSave() {
+  async function handleSave() {
     const cleanName = name.trim() || "未命名环境";
     const id = initial?.id && initial.id.trim() ? initial.id : createProfileUuid();
-    onSave({ id, name: cleanName, bookmarkMode });
+
+    let proxy: ProfileProxy | null = null;
+    if (proto !== "direct") {
+      const host = proxyHost.trim();
+      const port = Number.parseInt(proxyPort.trim(), 10);
+      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+        onNotify("请填写有效的代理主机和端口（1–65535），或将代理协议切回「直连」。");
+        setTab("basic");
+        return;
+      }
+      proxy = {
+        scheme: proto,
+        host,
+        port,
+        username: proxyUser.trim() || null,
+        password: proxyPass || null,
+      };
+    }
+
+    if (webrtcPolicy === "proxy_only" && !proxy) {
+      onNotify("WebRTC「仅代理 (proxy_only)」模式必须先配置代理服务器。");
+      setTab("basic");
+      return;
+    }
+
+    let user_agent: ProfileUserAgent | null = null;
+    if (uaEnabled) {
+      const major = Number.parseInt(uaChromiumMajor.trim(), 10);
+      const pv = uaProductVersion.trim();
+      if (!/^\d+(\.\d+){0,3}$/.test(pv) || !Number.isInteger(major) || major < 1) {
+        onNotify("请填写规范的 Vanta 产品版本号（如 1.2.0）与 Chromium 主版本号（如 159）。");
+        setTab("fingerprint");
+        return;
+      }
+      user_agent = { product_version: pv, platform: uaPlatform, chromium_major: major };
+    }
+
+    let font_families: string[] | null = null;
+    if (fontMode === "empty") {
+      font_families = [];
+    } else if (fontMode === "allowlist") {
+      font_families = fontListText
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 64);
+    }
+
+    const languages = languagesText
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+
+    const runtime: ProfileRuntimeInput = {
+      fingerprint: {
+        schema_version: 1,
+        languages: languages.length > 0 ? languages : null,
+        timezone: timezone.trim() || null,
+        webrtc_policy: webrtcPolicy,
+        user_agent,
+        font_families,
+      },
+      proxy,
+    };
+
+    await onSave({ id, name: cleanName, bookmarkMode }, runtime);
   }
+
+  const webrtcLabel =
+    webrtcPolicy === "disabled"
+      ? "disabled（关闭 P2P 通道）"
+      : webrtcPolicy === "proxy_only"
+        ? "proxy_only（仅代理中继）"
+        : "default";
 
   return (
     <div className="page-stack">
@@ -54,7 +155,7 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
         <div>
           <h1 className="page-title">{initial?.id ? `配置环境 · ${initial.name}` : "新建指纹环境"}</h1>
           <p className="page-desc">
-            保存后自动分配独立 UUID，可在环境列表中一键通过 Local Daemon 启动独立浏览器窗口。
+            UA/Client Hints、语言、时区、WebRTC、字体白名单与代理配置经私有 IPC 写入凭据库，下次启动生效。
           </p>
         </div>
         <div className="actions-row">
@@ -68,24 +169,27 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
           >
             存为模板
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleSave}>
-            保存环境
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSave()}>
+            {busy ? "保存中…" : "保存并写入内核配置"}
           </button>
         </div>
       </div>
 
       <div className="grid-3">
         <div className="card-subtle">
-          <div className="stat-label">环境固定 Seed</div>
-          <div className="mono">{SEEDS[seedIdx]}</div>
+          <div className="stat-label">语言与时区（已接实源）</div>
+          <div className="mono">{timezone} · {languagesText || "默认"}</div>
         </div>
         <div className="card-subtle">
-          <div className="stat-label">OS 与硬件一致性</div>
-          <div className="text-ok">Windows 11 · Chrome 159 已对齐</div>
+          <div className="stat-label">WebRTC 策略（已接实源）</div>
+          <div className="text-ok">{webrtcLabel}</div>
         </div>
         <div className="card-subtle">
-          <div className="stat-label">书签作用域</div>
-          <div>{bookmarkMode === "account_shared" ? "账号共享空间" : "环境独立空间"}</div>
+          <div className="stat-label">UA 与字体白名单（已接实源）</div>
+          <div>
+            {uaEnabled ? `Vanta/${uaProductVersion} (${uaPlatform})` : "原生 UA"} ·{" "}
+            {fontMode === "native" ? "原生字体" : fontMode === "empty" ? "空白名单" : "自定义白名单"}
+          </div>
         </div>
       </div>
 
@@ -107,7 +211,7 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
             aria-selected={tab === "fingerprint"}
             onClick={() => setTab("fingerprint")}
           >
-            2. 7 维内核指纹
+            2. 内核指纹维度
           </button>
           <button
             type="button"
@@ -127,95 +231,187 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
               <input id="ed-name" className="input" value={name} onChange={e => setName(e.target.value)} />
             </div>
             <div className="field">
-              <label htmlFor="ed-tpl">预设真实设备模板</label>
-              <select id="ed-tpl" className="select">
-                <option>Windows 11 x64 · RTX 4060 · 1920x1080</option>
-                <option>macOS 14 Apple Silicon · M2 · 1512x982</option>
-                <option>Android 14 ARM64 · Pixel 8 · 412x915</option>
+              <label htmlFor="ed-proto">代理协议（凭据入 Keychain / DPAPI）</label>
+              <select
+                id="ed-proto"
+                className="select"
+                value={proto}
+                onChange={e => setProto(e.target.value as "direct" | "http" | "https" | "socks5")}
+              >
+                <option value="direct">直连（无代理）</option>
+                <option value="http">HTTP（支持 407 账密鉴权）</option>
+                <option value="https">HTTPS（支持 407 账密鉴权）</option>
+                <option value="socks5">SOCKS5（当前仅免认证）</option>
               </select>
             </div>
-            <div className="field">
-              <label htmlFor="ed-proto">代理协议（信封加密）</label>
-              <select id="ed-proto" className="select" value={proto} onChange={e => setProto(e.target.value)}>
-                <option value="SOCKS5">SOCKS5</option>
-                <option value="HTTP">HTTP</option>
-                <option value="HTTPS">HTTPS</option>
-                <option value="DIRECT">直连（仅测试）</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="ed-host">代理主机与端口</label>
-              <input
-                id="ed-host"
-                className="input mono"
-                placeholder="proxy.example.com:10808"
-                value={proxyHost}
-                onChange={e => setProxyHost(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ed-user">代理账号（仅授权 runtime 明文下发）</label>
-              <input id="ed-user" className="input" placeholder="可选" />
-            </div>
-            <div className="field">
-              <label htmlFor="ed-pass">代理密码</label>
-              <input id="ed-pass" className="input" type="password" placeholder="可选" />
-            </div>
+            {proto !== "direct" && (
+              <>
+                <div className="field">
+                  <label htmlFor="ed-host">代理主机</label>
+                  <input
+                    id="ed-host"
+                    className="input mono"
+                    placeholder="127.0.0.1 或 proxy.example.com"
+                    value={proxyHost}
+                    onChange={e => setProxyHost(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ed-port">代理端口</label>
+                  <input
+                    id="ed-port"
+                    className="input mono"
+                    inputMode="numeric"
+                    value={proxyPort}
+                    onChange={e => setProxyPort(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ed-user">代理账号（可选，经私管道下发）</label>
+                  <input
+                    id="ed-user"
+                    className="input"
+                    value={proxyUser}
+                    onChange={e => setProxyUser(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ed-pass">代理密码（可选）</label>
+                  <input
+                    id="ed-pass"
+                    className="input"
+                    type="password"
+                    value={proxyPass}
+                    onChange={e => setProxyPass(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
           </div>
         )}
 
         {tab === "fingerprint" && (
           <div className="form-grid">
-            <div className="field field-full">
-              <label htmlFor="ed-ua">1. User-Agent 与 Client Hints (Sec-CH-UA 同步改写)</label>
+            <div className="field">
+              <label htmlFor="ed-lang">Accept-Language（逗号分隔，1–8 项，已接实源）</label>
               <input
-                id="ed-ua"
+                id="ed-lang"
                 className="input mono"
-                defaultValue="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/159.0.0.0 Safari/537.36"
+                value={languagesText}
+                onChange={e => setLanguagesText(e.target.value)}
+                placeholder="en-US, en"
               />
             </div>
             <div className="field">
-              <label htmlFor="ed-canvas">2. Canvas / WebGL / WebGPU</label>
-              <select id="ed-canvas" className="select">
-                <option>固定 Seed 确定性微小噪声（推荐）</option>
-                <option>仅伪装 Vendor / Renderer</option>
+              <label htmlFor="ed-tz">IANA 时区（主文档/iframe/Worker 一致，已接实源）</label>
+              <select
+                id="ed-tz"
+                className="select mono"
+                value={timezone}
+                onChange={e => setTimezone(e.target.value)}
+              >
+                {TIMEZONES.map(tz => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
               </select>
             </div>
-            <div className="field">
-              <label htmlFor="ed-gpu">WebGL Renderer</label>
-              <input id="ed-gpu" className="input mono" value={GPUS[gpuIdx]} readOnly />
-            </div>
-            <div className="field">
-              <label htmlFor="ed-audio">3. AudioContext 采样微扰</label>
-              <select id="ed-audio" className="select">
-                <option>基于 Seed 确定性微扰（防全零异常）</option>
-                <option>保持原生音频栈</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="ed-hw">4. 硬件并发 / 内存 / 屏幕 DPI</label>
-              <input id="ed-hw" className="input mono" defaultValue="8 Cores · 16GB RAM · 1920x1080 @1.0x" />
-            </div>
-            <div className="field">
-              <label htmlFor="ed-tz">5. 字体枚举 / 时区 / 语言 / 经纬度</label>
-              <select id="ed-tz" className="select">
-                <option>按代理出口 IP 自动匹配</option>
-                <option>手动指定固定值</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="ed-webrtc">6. WebRTC 防泄漏</label>
-              <select id="ed-webrtc" className="select">
-                <option>替换本地候选（仅暴露代理公网 IP）</option>
-                <option>完全禁用 WebRTC</option>
-              </select>
-            </div>
+
             <div className="field field-full">
-              <label htmlFor="ed-media">7. 媒体设备 ID 虚拟化（摄像头 / 麦克风）</label>
-              <select id="ed-media" className="select">
-                <option>为当前环境生成稳定虚拟设备 ID 列表</option>
-                <option>隐藏所有媒体设备枚举</option>
+              <label htmlFor="ed-webrtc">WebRTC 防泄漏策略（已接实源）</label>
+              <select
+                id="ed-webrtc"
+                className="select"
+                value={webrtcPolicy}
+                onChange={e => setWebrtcPolicy(e.target.value as "default" | "proxy_only" | "disabled")}
+              >
+                <option value="default">default（默认路由）</option>
+                <option value="proxy_only">proxy_only（需配置代理 · 仅走代理中继，禁直连与本地 DNS）</option>
+                <option value="disabled">disabled（内核 Network Service 层硬关闭 P2P 通道）</option>
               </select>
+            </div>
+
+            <div className="field field-full">
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={uaEnabled}
+                  onChange={e => setUaEnabled(e.target.checked)}
+                />
+                <span>自定义 Vanta 产品标识 UA 与 Client Hints（主文档 / iframe / Worker 一致）</span>
+              </label>
+            </div>
+
+            {uaEnabled && (
+              <>
+                <div className="field">
+                  <label htmlFor="ed-ua-ver">产品版本号（1–4 段数字）</label>
+                  <input
+                    id="ed-ua-ver"
+                    className="input mono"
+                    value={uaProductVersion}
+                    onChange={e => setUaProductVersion(e.target.value)}
+                    placeholder="1.2.0"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ed-ua-plat">宿主平台（须与当前构建匹配）</label>
+                  <select
+                    id="ed-ua-plat"
+                    className="select"
+                    value={uaPlatform}
+                    onChange={e => setUaPlatform(e.target.value as "macOS" | "Windows")}
+                  >
+                    <option value="macOS">macOS</option>
+                    <option value="Windows">Windows</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="ed-ua-major">Chromium 主版本（须与构建匹配）</label>
+                  <input
+                    id="ed-ua-major"
+                    className="input mono"
+                    inputMode="numeric"
+                    value={uaChromiumMajor}
+                    onChange={e => setUaChromiumMajor(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <label htmlFor="ed-font-mode">Local Font Access 字体白名单（已接实源）</label>
+              <select
+                id="ed-font-mode"
+                className="select"
+                value={fontMode}
+                onChange={e => setFontMode(e.target.value as "native" | "allowlist" | "empty")}
+              >
+                <option value="native">原生字体枚举（默认）</option>
+                <option value="allowlist">按白名单过滤（仅暴露指定字体族）</option>
+                <option value="empty">空白名单（queryLocalFonts 返回空列表）</option>
+              </select>
+            </div>
+
+            {fontMode === "allowlist" && (
+              <div className="field">
+                <label htmlFor="ed-font-list">允许的字体族（逗号分隔，至多 64 项）</label>
+                <input
+                  id="ed-font-list"
+                  className="input mono"
+                  value={fontListText}
+                  onChange={e => setFontListText(e.target.value)}
+                  placeholder="Helvetica, Menlo"
+                />
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="ed-seed">环境 Seed（后续 T-402 图形/音频微扰接入）</label>
+              <input id="ed-seed" className="input mono" value={SEEDS[seedIdx]} readOnly />
+            </div>
+            <div className="field">
+              <label htmlFor="ed-gpu">WebGL Renderer（后续 T-402 接入）</label>
+              <input id="ed-gpu" className="input mono" value={GPUS[gpuIdx]} readOnly />
             </div>
           </div>
         )}
@@ -236,7 +432,7 @@ export function ProfileEditor({ initial, onSave, onNotify }: Props) {
             </div>
             <div className="field field-full">
               <div className="notice-banner">
-                每个环境独占 local-profiles/&lt;uuid&gt; 目录与独立进程组，跨环境零 Cookie / Storage 共享。
+                保存配置后不会中断正在运行的窗口；重启该环境即可按最新配置生效，原有 Cookie 与缓存完整保留。
               </div>
             </div>
           </div>

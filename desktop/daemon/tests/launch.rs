@@ -9,7 +9,7 @@ use std::{
 use uuid::Uuid;
 use vanta_daemon::{
     platform::private_dir,
-    profiles::{Mode, ProfilePreferences, Profiles, Proxy, Runtime},
+    profiles::{Mode, ProfilePreferences, Profiles, Proxy, Runtime, WebRtcPolicy},
 };
 
 fn binary() -> PathBuf {
@@ -92,6 +92,8 @@ fn isolated_concurrent_lifecycle_and_private_bootstrap() {
                         languages: Some(vec!["fr-CA".into()]),
                         timezone: None,
                         webrtc_policy: None,
+                        user_agent: None,
+                        font_families: None,
                     }),
                 },
             )
@@ -194,13 +196,20 @@ fn configured_launch_requires_kernel_acknowledgement() {
             schema_version: 1,
             languages: Some(vec!["de-DE".into()]),
             timezone: None,
-            webrtc_policy: None,
+            webrtc_policy: Some(WebRtcPolicy::Disabled),
+            user_agent: None,
+            font_families: None,
         }),
         ..Runtime::default()
     };
     assert!(pool.start(id, runtime.clone()).is_err());
     assert_eq!(pool.status(id).status, "stopped");
     assert!(!path.join("vanta-first-window").exists());
+    helper_reaped(&path);
+    fs::write(path.join("behavior"), "legacy-webrtc").unwrap();
+    fs::remove_file(path.join("helper.ready")).unwrap();
+    assert!(pool.start(id, runtime.clone()).is_err());
+    assert_eq!(pool.status(id).status, "stopped");
     helper_reaped(&path);
     fs::remove_file(path.join("behavior")).unwrap();
     fs::remove_file(path.join("helper.ready")).unwrap();
@@ -218,7 +227,15 @@ fn profile_settings_reject_unsupported_and_malformed_inputs() {
         json!({"schema_version": 1, "timezone": "../etc/localtime"}),
         json!({"schema_version": 1, "timezone": "Invalid/Missing"}),
         json!({"schema_version": 1, "webrtc_policy": "proxy_only"}),
-        json!({"schema_version": 1, "webrtc_policy": "disabled"}),
+        json!({"schema_version": 1, "webrtc_policy": "unknown"}),
+        json!({"schema_version": 1, "user_agent": {
+            "platform": "Android", "product_version":"1.2.0", "chromium_major":159 }}),
+        json!({"schema_version": 1, "user_agent": {
+            "platform": "macOS", "product_version":"1.2.0", "chromium_major":158 }}),
+        json!({"schema_version": 1, "user_agent": {
+            "platform": "macOS", "product_version":"1.2.0\r\nHeader: injected", "chromium_major":159 }}),
+        json!({"schema_version": 1, "font_families": [""]}),
+        json!({"schema_version": 1, "font_families": ["Menlo\nMonaco"]}),
         json!({"schema_version": 1, "unknown": true}),
     ] {
         let parsed = serde_json::from_value::<Runtime>(json!({"fingerprint": fingerprint}));

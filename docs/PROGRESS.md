@@ -217,3 +217,53 @@ await window.vanta.setProfileRuntime(id, {
 | 同一矩阵的隔离检查 | 两环境的目录、PID、Cookie（含 HTTP 请求）、LocalStorage、IndexedDB、CacheStorage、HTTP 缓存和原生媒体设备盐值彼此独立。主文档和子帧的普通启动均报告 `navigator.webdriver=false`。默认路由对照发出了 STUN/TURN UDP，限制环境在这两个本机端点未发包或报告候选。重启生效与拒绝无效版本实测通过。 |
 
 下一项仍为 **T-402**。当前 WebRTC 证据限于回环 UDP，对 TCP TURN、真实网络与内核级禁用仍需验收。新的 P2P 和 Worker 接入点需要相应的上游摘要与离线测试夹具，扩充这些文件的授权待确认。原生设备盐值和未授权设备标签已核验，虚拟设备列表、字体白名单、定位、图形和音频的模板微扰、可配置屏幕与硬件属性、真实设备模板库及移动端一致性均未完成。保留 Chromium 的标准自动化标记。T-401 的多架构后续仍保持 `[/]`。
+
+## 2026-12-02 · T-402 Worker Client Hints、WebRTC 网络策略与字体白名单
+
+按用户授权补充新增接入点的离线夹具。对固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 的 29 个 Git blob 核对 SHA-256，九个补丁在实源及离线夹具均通过预检。专用 Worker 脚本加载和 Worker 内 `fetch` 使用 Chromium 原生 UA 元数据序列化器，遵守站点 `Permissions-Policy` 和高熵提示的来源授权。测试覆盖拒绝提示、同源重定向保留已授权提示、跨源重定向不转发原来源的高熵提示。
+
+WebRTC 的 `disabled` 模式在 Network Service 层关闭 P2P socket。`proxy_only` 停止网卡枚举及目标 DNS 预解析，只允许通过受支持的代理建立 STUN 协议 TCP/TLS socket，并在每次连接及回退时拒绝 `DIRECT`。第一次空网卡列表也会通知渲染进程的 ICE 分配器，使原生 TCP TURN 可以通过代理申请中继。本地测试代理实际收到了 TURN Allocate 帧。Local Font Access 沿用站点权限和可见性检查，在浏览器返回字体表前按环境过滤。
+
+### ProfileEditor 运行时字段
+
+继续调用 `window.vanta.setProfileRuntime(profileId, { fingerprint, proxy })`，保存成功后在下次启动环境时生效，`schema_version` 仍为 `1`。IPC 调用替换该环境的整份本地设置，保留已有字段时需一并提交。字面值示例中的 Chromium 主版本对应本次固定构建。
+
+~~~ts
+await window.vanta.setProfileRuntime(profileId, {
+  fingerprint: {
+    schema_version: 1,
+    user_agent: { product_version: "1.2.0", platform: "macOS", chromium_major: 159 },
+    font_families: ["Helvetica", "Menlo"],
+    webrtc_policy: "disabled",
+  },
+  proxy: null,
+})
+~~~
+
+| 字段 | 契约 |
+| --- | --- |
+| `user_agent` | 可省略或设为 `null`。`product_version` 为 1–4 段规范无符号 32 位整数，合计最多 32 字节。`platform` 取 `macOS` 或 `Windows` 且须与宿主匹配，`chromium_major` 须与构建匹配。经典 UA 追加 `Vanta/<product_version>`，产品品牌同步出现在原生 Client Hints 中。 |
+| `font_families` | 可省略或设为 `null` 以使用原生枚举。`[]` 返回空列表。至多 64 个实际字体族名称，每项非空白、不含控制字符、UTF-8 至多 128 字节，按原生名称精确匹配。作用范围为获准站点的 `queryLocalFonts()`。 |
+| `webrtc_policy` | `default` 沿用 Chromium。`proxy_only` 要求提供 `proxy`，中继 TCP/TLS 仅走代理。`disabled` 关闭 P2P 网络路径。严格模式启动须收到内核的 `webrtcPolicyVersion: 1`，旧内核缺少确认时返回 `unavailable` 并回收进程。 |
+
+### 构建与真机回归
+
+原有 `out/vanta-macos-arm64` 三轮增量构建的端到端命令分别用时 155.09、420.69 和 128.70 秒。每轮均通过 `gn gen --fail-on-unused-args` 和 `autoninja -C out/vanta-macos-arm64 chrome`。已确认最终产物为 `159.0.8154.34`、Mach-O arm64。仍只有一个 Vanta 构建输出目录，最终采样可用空间 18.20 GB（16.95 GiB）。
+
+| 本机执行命令 | 结果 |
+| --- | --- |
+| `python3 chromium-patches/tests/desktop_build.py --suite account --cpu arm64 --src "$HOME/vanta-chromium-build/chromium/src"` | 完整固定版本源码增量构建通过。 |
+| `python3 -u chromium-patches/tests/profile_matrix.py` | 40.61 秒，退出码 0。两个独立可见窗口通过环境隔离、浏览器与请求头一致性、字体权限下的 Helvetica、Menlo 和空白名单，以及运行时仅重启生效。默认模式直连 UDP STUN、UDP TURN 和 TCP TURN 均为阳性。`proxy_only` 三个直连探针为零，代理收到 TCP TURN Allocate。`disabled` 时直连、代理及候选均为零。探针使用本机环回地址。 |
+| `python3 -m unittest discover -s chromium-patches/tests -v`、`make test-patches` | 10/10 通过，另对真实固定版本 blob 运行 `desktop_build.py --suite account --preflight --source-slice` 并通过。 |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check`、`cargo test --manifest-path desktop/daemon/Cargo.toml`、`cargo build --manifest-path desktop/daemon/Cargo.toml` | 格式、6 项测试与构建通过。覆盖钥匙串、配置校验、旧内核确认失败与进程回收。 |
+| `make test-desktop`、`cd desktop && node --test electron/tests/process.test.cjs` | 类型检查和 Vite 构建通过，桌面协议 3/3、进程与运行时协议 4/4 通过。 |
+| `VANTA_TEST_AVATAR=0 node --test --test-concurrency=1 chromium-patches/tests/account_network.cjs desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs` | 使用最终 `custom` 产物，18.79 秒，3/3 通过。两环境从 IPC 到可见窗口分别为 532 和 584 ms。覆盖代理认证、进程回收、Google 账号请求观测和前三个账号入口。 |
+| 同一真机命令，`VANTA_TEST_AVATAR=1` | 2/3。自动化工具选中了已打开的 Chromium 实例，无法定位本次测试窗口，头像等待超时。恢复条件是在可以明确选中临时测试窗口的会话重跑头像用例。 |
+
+~~~sh
+export VANTA_BROWSER_MODE=custom
+export VANTA_BROWSER_BIN="$HOME/vanta-chromium-build/chromium/src/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
+VANTA_IPC_DIR="$PWD/.local/ipc-custom" pnpm --dir desktop dev
+~~~
+
+T-402 保持 `[/]`。七维验收还缺 Canvas/WebGL/WebGPU 和 AudioContext 微扰、硬件和屏幕可配置项、CSS `local()` 字体探测、定位及虚拟媒体设备。原生媒体设备盐值与站点权限已核验。保留 Chromium 的标准自动化标记与真实设备和平台身份。当前覆盖专用 Worker 与本机代理路径，共享/服务 Worker 及真实网络 TURN 仍缺验收。桌面主线的未结任务为 T-402 与 T-401 的 macOS x64、Windows x64/arm64，后续架构交给对应构建机。

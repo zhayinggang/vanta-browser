@@ -1,0 +1,357 @@
+diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
+--- a/content/browser/browser_interface_binders.cc
++++ b/content/browser/browser_interface_binders.cc
+@@ -897,7 +897,8 @@
+   // that a renderer which does not allow WebRTC could still reach this
+   // interface. TODO(crbug.com/571239543): Disable all WebRTC connections on the
+   // renderer side.
+-  if (!IsWebRTCAllowedByConnectionAllowlist(frame)) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-p2p-disabled") ||
++      !IsWebRTCAllowedByConnectionAllowlist(frame)) {
+     NoOpP2PSocketManager::Create(std::move(receiver));
+     return;
+   }
+diff --git a/content/browser/network_service_instance_impl.cc b/content/browser/network_service_instance_impl.cc
+--- a/content/browser/network_service_instance_impl.cc
++++ b/content/browser/network_service_instance_impl.cc
+@@ -657,11 +657,19 @@
+                           "restarting service.";
+           ServiceProcessHost::Options options;
+           options.WithDisplayName(u"Network Service");
++          std::vector<std::string> network_switches;
++          const auto* command_line = base::CommandLine::ForCurrentProcess();
++          for (const char* flag : {"vanta-p2p-disabled",
++                                   "vanta-p2p-require-proxy"}) {
++            if (command_line->HasSwitch(flag)) {
++              network_switches.emplace_back(flag);
++            }
++          }
+           if (g_network_service_crashes_on_next_startup) {
+             g_network_service_crashes_on_next_startup = false;
+-            options.WithExtraCommandLineSwitches(
+-                {switches::kUtilityImmediateCrashForTesting});
++            network_switches.emplace_back(switches::kUtilityImmediateCrashForTesting);
+           }
++          options.WithExtraCommandLineSwitches(std::move(network_switches));
+           options.WithObserver(g_observed_network_service->AsWeakObserver());
+           ServiceProcessHost::Launch(std::move(receiver), std::move(options));
+         }
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -10,6 +10,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+@@ -74,6 +75,21 @@
+ // described in RFC6762 (https://tools.ietf.org/html/rfc6762#section-3).
+ constexpr char kLocalTld[] = ".local.";
+ 
++bool ProxyOnly() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      "vanta-p2p-require-proxy");
++}
++
++bool P2PDisabled() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-p2p-disabled");
++}
++
++bool IsTcpRelaySocket(P2PSocketType type) {
++  return type == P2P_SOCKET_STUN_TCP_CLIENT ||
++         type == P2P_SOCKET_STUN_SSLTCP_CLIENT ||
++         type == P2P_SOCKET_STUN_TLS_CLIENT;
++}
++
+ bool HasLocalTld(const std::string& host_name) {
+   return EndsWith(host_name, kLocalTld, base::CompareCase::INSENSITIVE_ASCII);
+ }
+@@ -223,6 +239,12 @@
+     return;
+   }
+ 
++  if (ProxyOnly() || P2PDisabled()) {
++    // Do not enumerate NICs or derive a default address with a direct socket.
++    SendNetworkList({}, net::IPAddress(), net::IPAddress());
++    return;
++  }
++
+   // Notify the renderer about changes to list of network interfaces.
+   network_list_task_runner_->PostTaskAndReplyWithResult(
+       FROM_HERE, base::BindOnce(&P2PSocketManager::DoGetNetworkList),
+@@ -406,6 +428,13 @@
+     std::optional<net::AddressFamily> address_family,
+     bool enable_mdns,
+     mojom::P2PSocketManager::GetHostAddressCallback callback) {
++  if (ProxyOnly() || P2PDisabled()) {
++    // TURN over TCP/TLS falls back to tunnelling the original hostname through
++    // the proxy after this resolver returns no addresses.
++    std::move(callback).Run({});
++    return;
++  }
++
+   if (dns_requests_.size() >= kMaxSimultaneousDnsRequests) {
+     LOG(WARNING) << "Too many concurrent DNS requests";
+     std::move(callback).Run(net::IPAddressList());
+@@ -430,6 +459,10 @@
+     const std::optional<base::UnguessableToken>& devtools_token,
+     mojo::PendingRemote<mojom::P2PSocketClient> client,
+     mojo::PendingReceiver<mojom::P2PSocket> receiver) {
++  const bool require_proxy = ProxyOnly();
++  if (P2PDisabled() || (require_proxy && !IsTcpRelaySocket(type))) {
++    return;
++  }
+   if (port_range.min_port > port_range.max_port ||
+       (port_range.min_port == 0 && port_range.max_port != 0)) {
+     trusted_socket_manager_client_->InvalidSocketPortRangeRequested();
+@@ -453,7 +486,7 @@
+   if (!proxy_resolving_socket_factory_) {
+     proxy_resolving_socket_factory_ =
+         std::make_unique<ProxyResolvingClientSocketFactory>(
+-            url_request_context_);
++            url_request_context_, require_proxy);
+   }
+   if (sockets_.size() > kMaxSimultaneousSockets) {
+     LOG(ERROR) << "Too many sockets created";
+diff --git a/services/network/proxy_resolving_client_socket.cc b/services/network/proxy_resolving_client_socket.cc
+--- a/services/network/proxy_resolving_client_socket.cc
++++ b/services/network/proxy_resolving_client_socket.cc
+@@ -44,13 +44,15 @@
+     const GURL& url,
+     const net::NetworkAnonymizationKey& network_anonymization_key,
+     bool use_tls,
+-    const net::ConnectJobFactory* connect_job_factory)
++    const net::ConnectJobFactory* connect_job_factory,
++    bool require_proxy)
+     : network_session_(network_session),
+       common_connect_job_params_(common_connect_job_params),
+       connect_job_factory_(connect_job_factory),
+       url_(url),
+       network_anonymization_key_(network_anonymization_key),
+       use_tls_(use_tls),
++      require_proxy_(require_proxy),
+       net_log_(net::NetLogWithSource::Make(network_session_->net_log(),
+                                            net::NetLogSourceType::SOCKET)),
+       next_state_(STATE_NONE) {
+@@ -161,9 +163,17 @@
+ 
+ int ProxyResolvingClientSocket::GetLocalAddress(
+     net::IPEndPoint* address) const {
+-  if (socket_)
+-    return socket_->GetLocalAddress(address);
+-  return net::ERR_SOCKET_NOT_CONNECTED;
++  if (!socket_) {
++    return net::ERR_SOCKET_NOT_CONNECTED;
++  }
++  const int result = socket_->GetLocalAddress(address);
++  if (result == net::OK && require_proxy_) {
++    *address = net::IPEndPoint(address->address().IsIPv6()
++                                  ? net::IPAddress::IPv6AllZeros()
++                                  : net::IPAddress::IPv4AllZeros(),
++                              0);
++  }
++  return result;
+ }
+ 
+ const net::NetLogWithSource& ProxyResolvingClientSocket::NetLog() const {
+@@ -274,6 +284,19 @@
+ 
+ int ProxyResolvingClientSocket::DoInitConnection() {
+   DCHECK(!socket_);
++  // This runs for the first route and after each proxy failure. DIRECT can
++  // arise from bypass rules, an unavailable proxy, or fallback candidates.
++  if (require_proxy_) {
++    if (proxy_info_.is_direct()) {
++      return net::ERR_NO_SUPPORTED_PROXIES;
++    }
++    for (const auto& server : proxy_info_.proxy_chain().proxy_servers()) {
++      if (!server.is_http() && !server.is_https() &&
++          server.scheme() != net::ProxyServer::SCHEME_SOCKS5) {
++        return net::ERR_NO_SUPPORTED_PROXIES;
++      }
++    }
++  }
+   // QUIC proxies are currently not supported.
+   DCHECK(proxy_info_.is_direct() ||
+          !proxy_info_.proxy_chain().Last().is_quic());
+diff --git a/services/network/proxy_resolving_client_socket.h b/services/network/proxy_resolving_client_socket.h
+--- a/services/network/proxy_resolving_client_socket.h
++++ b/services/network/proxy_resolving_client_socket.h
+@@ -58,7 +58,8 @@
+       const GURL& url,
+       const net::NetworkAnonymizationKey& network_anonymization_key,
+       bool use_tls,
+-      const net::ConnectJobFactory* connect_job_factory);
++      const net::ConnectJobFactory* connect_job_factory,
++      bool require_proxy = false);
+ 
+   ProxyResolvingClientSocket(const ProxyResolvingClientSocket&) = delete;
+   ProxyResolvingClientSocket& operator=(const ProxyResolvingClientSocket&) =
+@@ -138,6 +139,7 @@
+   const GURL url_;
+   const net::NetworkAnonymizationKey network_anonymization_key_;
+   const bool use_tls_;
++  const bool require_proxy_;
+ 
+   net::NetLogWithSource net_log_;
+ 
+diff --git a/services/network/proxy_resolving_client_socket_factory.cc b/services/network/proxy_resolving_client_socket_factory.cc
+--- a/services/network/proxy_resolving_client_socket_factory.cc
++++ b/services/network/proxy_resolving_client_socket_factory.cc
+@@ -15,8 +15,9 @@
+ namespace network {
+ 
+ ProxyResolvingClientSocketFactory::ProxyResolvingClientSocketFactory(
+-    net::URLRequestContext* request_context)
+-    : request_context_(request_context) {
++    net::URLRequestContext* request_context,
++    bool require_proxy)
++    : request_context_(request_context), require_proxy_(require_proxy) {
+   DCHECK(request_context);
+ 
+   net::HttpNetworkSessionContext session_context;
+@@ -110,7 +111,8 @@
+   network_session_->http_auth_cache()->CopyProxyEntriesFrom(*other_auth_cache);
+   return std::make_unique<ProxyResolvingClientSocket>(
+       network_session_.get(), common_connect_job_params_.get(), url,
+-      network_anonymization_key, use_tls, connect_job_factory_.get());
++      network_anonymization_key, use_tls, connect_job_factory_.get(),
++      require_proxy_);
+ }
+ 
+ }  // namespace network
+diff --git a/services/network/proxy_resolving_client_socket_factory.h b/services/network/proxy_resolving_client_socket_factory.h
+--- a/services/network/proxy_resolving_client_socket_factory.h
++++ b/services/network/proxy_resolving_client_socket_factory.h
+@@ -30,7 +30,8 @@
+   // network session params with |request_context|, but keeps separate socket
+   // pools by instantiating and owning a separate |network_session_|.
+   explicit ProxyResolvingClientSocketFactory(
+-      net::URLRequestContext* request_context);
++      net::URLRequestContext* request_context,
++      bool require_proxy = false);
+ 
+   ProxyResolvingClientSocketFactory(const ProxyResolvingClientSocketFactory&) =
+       delete;
+@@ -63,6 +64,7 @@
+   std::unique_ptr<net::HttpNetworkSession> network_session_;
+   std::unique_ptr<net::CommonConnectJobParams> common_connect_job_params_;
+   raw_ptr<net::URLRequestContext> request_context_;
++  const bool require_proxy_;
+   std::unique_ptr<net::ConnectJobFactory> connect_job_factory_ =
+       std::make_unique<net::ConnectJobFactory>();
+ };
+diff --git a/vanta/auth_strip/launch_channel.cc b/vanta/auth_strip/launch_channel.cc
+--- a/vanta/auth_strip/launch_channel.cc
++++ b/vanta/auth_strip/launch_channel.cc
+@@ -2,6 +2,7 @@
+ 
+ #include <cstdio>
+ #include <utility>
++#include "base/command_line.h"
+ #include "base/files/scoped_file.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+@@ -30,6 +31,7 @@
+   base::DictValue runtime;
+   bool ready = false;
+   bool has_preferences = false;
++  bool confirms_webrtc_policy = false;
+   bool pending_account = false;
+ };
+ Channel& Get() {
+@@ -89,6 +91,9 @@
+   frame.Set("pid", static_cast<int>(base::GetCurrentProcId()));
+   if (s.has_preferences && std::string_view(field) == "ready") {
+     frame.Set("fingerprintVersion", 1);
++    if (s.confirms_webrtc_policy) {
++      frame.Set("webrtcPolicyVersion", 1);
++    }
+   }
+   auto encoded = base::WriteJson(frame);
+   if (!encoded) return false;
+@@ -128,6 +133,15 @@
+     }
+     s.has_preferences = true;
+   }
++  if (data->Find("webrtcPolicyVersion")) {
++    const auto* command_line = base::CommandLine::ForCurrentProcess();
++    if (!s.has_preferences || data->FindInt("webrtcPolicyVersion") != 1 ||
++        (!command_line->HasSwitch("vanta-p2p-disabled") &&
++         !command_line->HasSwitch("vanta-p2p-require-proxy"))) {
++      return false;
++    }
++    s.confirms_webrtc_policy = true;
++  }
+   s.runtime = std::move(*data->FindDict("runtime"));
+   return true;
+ }
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -94,15 +94,18 @@
+     }
+   }
+ 
+-  bool restrict_udp = false;
++  bool require_proxy = false;
++  bool disable_p2p = false;
+   if (const auto* policy = profile.Find("webrtc_policy");
+       policy && !policy->is_none()) {
+     const auto* mode = policy->GetIfString();
+-    if (!mode || (*mode != "default" && *mode != "proxy_only")) {
++    if (!mode ||
++        (*mode != "default" && *mode != "proxy_only" && *mode != "disabled")) {
+       return false;
+     }
+-    restrict_udp = *mode == "proxy_only";
+-    if (restrict_udp && !proxy) {
++    require_proxy = *mode == "proxy_only";
++    disable_p2p = *mode == "disabled";
++    if (require_proxy && !proxy) {
+       return false;
+     }
+   }
+@@ -121,9 +124,13 @@
+   if (!accept_languages.empty()) {
+     command_line->AppendSwitchASCII("accept-lang", accept_languages);
+   }
+-  if (restrict_udp) {
++  if (require_proxy) {
+     command_line->AppendSwitchASCII("webrtc-ip-handling-policy",
+                                     "disable_non_proxied_udp");
++    command_line->AppendSwitch("vanta-p2p-require-proxy");
++  }
++  if (disable_p2p) {
++    command_line->AppendSwitch("vanta-p2p-disabled");
+   }
+   return true;
+ }
+diff --git a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc b/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
+--- a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
++++ b/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
+@@ -97,8 +97,10 @@
+     const net::IPAddress& default_ipv4_local_address,
+     const net::IPAddress& default_ipv6_local_address) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+-  // Update flag if network list received for the first time.
+-  if (!network_list_received_) {
++  // Even an empty initial list completes startup. A proxy-only profile
++  // deliberately has no interface list but can still allocate a TURN relay.
++  const bool initial_list = !network_list_received_;
++  if (initial_list) {
+     VLOG(1) << "IpcNetworkManager received network list from browser process "
+                "for the first time.";
+     network_list_received_ = true;
+@@ -216,7 +218,7 @@
+ 
+   bool changed = false;
+   MergeNetworkList(std::move(networks), &changed);
+-  if (changed)
++  if (changed || initial_list)
+     NotifyNetworksChanged();
+ }
+ 

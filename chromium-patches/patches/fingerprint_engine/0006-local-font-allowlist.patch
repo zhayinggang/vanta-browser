@@ -1,0 +1,158 @@
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2522,6 +2522,10 @@
+     ]
+   }
+ 
++  if (is_win || is_mac) {
++    deps += [ "//vanta/fingerprint_engine:runtime" ]
++  }
++
+   if (is_win) {
+     deps += [ "//components/stylus_handwriting/win" ]
+   }
+diff --git a/content/browser/font_access/font_enumeration_cache.cc b/content/browser/font_access/font_enumeration_cache.cc
+--- a/content/browser/font_access/font_enumeration_cache.cc
++++ b/content/browser/font_access/font_enumeration_cache.cc
+@@ -21,9 +21,14 @@
+ #include "base/task/thread_pool.h"
+ #include "base/threading/sequence_bound.h"
+ #include "base/types/pass_key.h"
++#include "build/build_config.h"
+ #include "content/browser/font_access/font_enumeration_data_source.h"
+ #include "third_party/blink/public/common/font_access/font_enumeration_table.pb.h"
+ #include "third_party/blink/public/mojom/font_access/font_access.mojom.h"
++
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#include "vanta/fingerprint_engine/profile_preferences.h"
++#endif
+ 
+ namespace content {
+ 
+@@ -87,6 +92,21 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (vanta::HasLocalFontAllowlist()) {
++    auto* fonts = table.mutable_fonts();
++    fonts->erase(std::remove_if(fonts->begin(), fonts->end(), [](const auto& font) {
++                   return !vanta::IsLocalFontFamilyAllowed(font.family());
++                 }),
++                 fonts->end());
++    if (fonts->empty()) {
++      // The same successful empty result used when the user denies access.
++      data_.status = blink::mojom::FontEnumerationStatus::kPermissionDenied;
++      return;
++    }
++  }
++#endif
++
+   // Postscript names, according to spec, are expected to be encoded in a subset
+   // of ASCII. See:
+   // https://docs.microsoft.com/en-us/typography/opentype/spec/name This is why
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -1,10 +1,13 @@
+ #include "vanta/fingerprint_engine/profile_preferences.h"
+ 
+ #include <algorithm>
++#include <optional>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/containers/flat_set.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
+@@ -25,6 +28,11 @@
+ std::string& ConfiguredProductVersion() {
+   static base::NoDestructor<std::string> version;
+   return *version;
++}
++
++std::optional<base::flat_set<std::string>>& LocalFontAllowlist() {
++  static base::NoDestructor<std::optional<base::flat_set<std::string>>> families;
++  return *families;
+ }
+ 
+ const std::string* ValidProductVersion(const base::DictValue& identity) {
+@@ -100,6 +108,15 @@
+   return ConfiguredProductVersion();
+ }
+ 
++bool HasLocalFontAllowlist() {
++  return LocalFontAllowlist().has_value();
++}
++
++bool IsLocalFontFamilyAllowed(std::string_view family) {
++  const auto& allowlist = LocalFontAllowlist();
++  return !allowlist || allowlist->contains(family);
++}
++
+ bool ApplyProfilePreferences(const base::DictValue& profile,
+                              const base::DictValue* proxy) {
+   if (profile.FindInt("schema_version") != 1) {
+@@ -107,7 +124,8 @@
+   }
+   for (const auto [name, value] : profile) {
+     if (name != "schema_version" && name != "languages" && name != "timezone" &&
+-        name != "webrtc_policy" && name != "user_agent") {
++        name != "webrtc_policy" && name != "user_agent" &&
++        name != "font_families") {
+       return false;
+     }
+   }
+@@ -118,6 +136,27 @@
+     product = identity ? ValidProductVersion(*identity) : nullptr;
+     if (!product) {
+       return false;
++    }
++  }
++
++  std::optional<base::flat_set<std::string>> font_allowlist;
++  if (const auto* value = profile.Find("font_families");
++      value && !value->is_none()) {
++    const auto* list = value->GetIfList();
++    if (!list || list->size() > 64) {
++      return false;
++    }
++    font_allowlist.emplace();
++    for (const auto& member : *list) {
++      const auto* family = member.GetIfString();
++      if (!family || family->size() > 128 ||
++          base::TrimWhitespaceASCII(*family, base::TRIM_ALL).empty() ||
++          std::ranges::any_of(*family, [](unsigned char c) {
++            return c < 32 || c == 127;
++          })) {
++        return false;
++      }
++      font_allowlist->insert(*family);
+     }
+   }
+ 
+@@ -168,6 +207,7 @@
+   if (product) {
+     ConfiguredProductVersion() = *product;
+   }
++  LocalFontAllowlist() = std::move(font_allowlist);
+   // Use ChromeCommandLinePrefStore to feed the existing profile language and
+   // WebRTC preferences into renderer initialization and NetworkContextParams.
+   // Only these public preferences are projected from the inherited snapshot.
+diff --git a/vanta/fingerprint_engine/profile_preferences.h b/vanta/fingerprint_engine/profile_preferences.h
+--- a/vanta/fingerprint_engine/profile_preferences.h
++++ b/vanta/fingerprint_engine/profile_preferences.h
+@@ -17,5 +17,9 @@
+ // UserAgentMetadata transport carries the derived value to other processes.
+ std::string_view ProductVersion();
+ 
++// Local Font Access enumeration applies this filter after site permission.
++bool HasLocalFontAllowlist();
++bool IsLocalFontFamilyAllowed(std::string_view family);
++
+ }  // namespace vanta
+ #endif  // VANTA_FINGERPRINT_ENGINE_PROFILE_PREFERENCES_H_

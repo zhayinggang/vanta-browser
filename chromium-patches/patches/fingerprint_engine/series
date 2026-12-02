@@ -1,2 +1,6 @@
 0001-profile-config.patch
 0002-profile-preferences.patch
+0003-webrtc-network-policy.patch
+0004-worker-user-agent-hints.patch
+0005-vanta-product-identity.patch
+0006-local-font-allowlist.patch

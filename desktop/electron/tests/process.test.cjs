@@ -29,6 +29,16 @@ test("runtime input permits only bounded profile preferences and proxy fields", 
   const input = { fingerprint, proxy };
   assert.deepEqual(runtimeRequest({ profileId: id, input }), { method: "setProfileRuntime", profileId: id, input });
   assert.deepEqual(runtimeRequest({ profileId: id, input: {} }).input, { fingerprint: null, proxy: null });
+  assert.equal(runtimeRequest({
+    profileId: id, input: { fingerprint: { schema_version: 1, webrtc_policy: "disabled" } },
+  }).input.fingerprint.webrtc_policy, "disabled");
+  const user_agent = { platform: "macOS", chromium_major: 159, product_version: "1.2.0" };
+  assert.deepEqual(runtimeRequest({
+    profileId: id, input: { ...input, fingerprint: { ...fingerprint, user_agent } },
+  }).input.fingerprint.user_agent, user_agent);
+  assert.deepEqual(runtimeRequest({
+    profileId: id, input: { fingerprint: { schema_version: 1, font_families: [] } },
+  }).input.fingerprint.font_families, []);
   assert.deepEqual(decodeReply({ ok: true, state, ...input, accessToken: "fixture" }), { ok: true, state });
   for (const invalid of [
     { ...input, accessToken: "fixture" },
@@ -38,6 +48,9 @@ test("runtime input permits only bounded profile preferences and proxy fields", 
     { ...input, fingerprint: { ...fingerprint, timezone: "../etc/localtime" } },
     { ...input, proxy: { ...proxy, scheme: "socks5" } },
     { ...input, proxy: { ...proxy, port: 70000 } },
+    { ...input, fingerprint: { ...fingerprint, user_agent: { ...user_agent, platform: "Android" } } },
+    { ...input, fingerprint: { ...fingerprint, user_agent: { ...user_agent, product_version: "1\n2" } } },
+    { ...input, fingerprint: { ...fingerprint, font_families: ["Menlo\nMonaco"] } },
   ]) {
     assert.equal(runtimeRequest({ profileId: id, input: invalid }), undefined);
   }

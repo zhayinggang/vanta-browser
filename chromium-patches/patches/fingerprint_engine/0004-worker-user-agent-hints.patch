@@ -1,0 +1,283 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3134,6 +3134,10 @@
+       command_line->GetSwitchValueASCII(switches::kProcessType);
+   const base::CommandLine& browser_command_line =
+       *base::CommandLine::ForCurrentProcess();
++  if (process_type == switches::kRendererProcess &&
++      browser_command_line.HasSwitch("vanta-worker-ua-ch")) {
++    command_line->AppendSwitch("vanta-worker-ua-ch");
++  }
+ 
+   static const char* const kCommonSwitchNames[] = {
+       embedder_support::kUserAgent,
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <variant>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "content/browser/connection_allowlist_utils.h"
+@@ -33,6 +34,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"
++#include "content/public/browser/client_hints_controller_delegate.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/global_request_id.h"
+ #include "content/public/browser/network_service_instance.h"
+@@ -55,6 +57,7 @@
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/ip_address_space_util.h"
++#include "services/network/public/cpp/is_potentially_trustworthy.h"
+ #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
+ #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+@@ -66,6 +69,7 @@
+ #include "third_party/blink/public/common/loader/url_loader_factory_bundle.h"
+ #include "third_party/blink/public/common/loader/url_loader_throttle.h"
+ #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
++#include "third_party/blink/public/common/client_hints/worker_ua_headers.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+ 
+@@ -406,6 +410,24 @@
+       blink::mojom::InsecureRequestsPolicy::kUpgrade;
+ 
+   AddAdditionalRequestHeaders(resource_request.get(), browser_context);
++  const auto* policy = ancestor_render_frame_host.GetPermissionsPolicy();
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-worker-ua-ch") &&
++      policy && initial_request_url.SchemeIsHTTPOrHTTPS() &&
++      request_initiator.IsSameOriginWith(initial_request_url) &&
++      request_initiator.IsSameOriginWith(
++          ancestor_render_frame_host.GetLastCommittedOrigin()) &&
++      network::IsOriginPotentiallyTrustworthy(request_initiator)) {
++    blink::EnabledClientHints hints;
++    if (auto* delegate = browser_context->GetClientHintsControllerDelegate()) {
++      delegate->GetAllowedClientHintsFromSource(request_initiator, &hints);
++    }
++    blink::AddWorkerUserAgentHeaders(
++        GetContentClient()->browser()->GetUserAgentMetadata(), *policy,
++        request_initiator, hints,
++        [&](std::string_view name, std::string value) {
++          resource_request->headers.SetHeader(name, value);
++        });
++  }
+ 
+   // Notify that the request for fetching the main worker script is about to
+   // start to DevTools. It fires `Network.onRequestWillBeSent` event. For
+diff --git a/third_party/blink/public/common/client_hints/worker_ua_headers.h b/third_party/blink/public/common/client_hints/worker_ua_headers.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/public/common/client_hints/worker_ua_headers.h
+@@ -0,0 +1,57 @@
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_CLIENT_HINTS_WORKER_UA_HEADERS_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_CLIENT_HINTS_WORKER_UA_HEADERS_H_
++
++#include <string>
++#include <utility>
++
++#include "net/http/structured_headers.h"
++#include "services/network/public/cpp/client_hints.h"
++#include "services/network/public/cpp/permissions_policy/client_hints_permissions_policy_mapping.h"
++#include "services/network/public/cpp/permissions_policy/permissions_policy.h"
++#include "third_party/blink/public/common/client_hints/client_hints.h"
++#include "third_party/blink/public/common/client_hints/enabled_client_hints.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "url/origin.h"
++
++namespace blink {
++
++// The callers confirm a trustworthy, same-origin request. High entropy values
++// additionally require an origin opt-in. Use the common metadata serializer
++// so the worker's UA data and request headers use the same representation.
++template <class SetHeader>
++void AddWorkerUserAgentHeaders(const UserAgentMetadata& metadata,
++                               const network::PermissionsPolicy& policy,
++                               const url::Origin& destination,
++                               const EnabledClientHints& hints,
++                               SetHeader set_header) {
++  using Hint = network::mojom::WebClientHintsType;
++  auto set = [&](Hint hint, std::string value) {
++    if (!value.empty() &&
++        (IsClientHintSentByDefault(hint) || hints.IsEnabled(hint)) &&
++        policy.IsFeatureEnabledForOrigin(
++            network::GetClientHintToPolicyFeatureMap().at(hint), destination)) {
++      set_header(network::kClientHintToNameMap.at(hint), std::move(value));
++    }
++  };
++  auto quoted = [](const std::string& text) {
++    return net::structured_headers::SerializeItem(
++               net::structured_headers::ItemView(
++                   net::structured_headers::ItemView::string, text))
++        .value_or(std::string());
++  };
++
++  set(Hint::kUA, metadata.SerializeBrandMajorVersionList());
++  set(Hint::kUAMobile, metadata.mobile ? "?1" : "?0");
++  set(Hint::kUAPlatform, quoted(metadata.platform));
++  set(Hint::kUAArch, quoted(metadata.architecture));
++  set(Hint::kUABitness, quoted(metadata.bitness));
++  set(Hint::kUAModel, quoted(metadata.model));
++  set(Hint::kUAPlatformVersion, quoted(metadata.platform_version));
++  set(Hint::kUAFullVersion, quoted(metadata.full_version));
++  set(Hint::kUAFullVersionList, metadata.SerializeBrandFullVersionList());
++  set(Hint::kUAWoW64, metadata.wow64 ? "?1" : "?0");
++  set(Hint::kUAFormFactors, metadata.SerializeFormFactors());
++}
++
++}  // namespace blink
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_CLIENT_HINTS_WORKER_UA_HEADERS_H_
+diff --git a/third_party/blink/renderer/core/loader/worker_fetch_context.cc b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
+--- a/third_party/blink/renderer/core/loader/worker_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/loader/worker_fetch_context.h"
+ 
++#include "base/command_line.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "third_party/blink/public/common/client_hints/worker_ua_headers.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_content_settings_client.h"
+ #include "third_party/blink/public/platform/web_url_request.h"
+@@ -17,6 +19,7 @@
+ #include "third_party/blink/renderer/core/timing/worker_global_scope_performance.h"
+ #include "third_party/blink/renderer/core/workers/worker_clients.h"
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
++#include "third_party/blink/renderer/core/workers/worker_settings.h"
+ #include "third_party/blink/renderer/platform/exported/wrapped_resource_request.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object.h"
+@@ -235,6 +238,25 @@
+     return;
+   }
+ 
++  const auto* policy = global_scope_->GetSecurityContext().GetPermissionsPolicy();
++  const auto* worker = DynamicTo<WorkerGlobalScope>(*global_scope_);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-worker-ua-ch") &&
++      worker && global_scope_->IsSecureContext() && policy &&
++      request.Url().ProtocolIsInHttpFamily() &&
++      global_scope_->GetSecurityOrigin()->IsSameOriginWith(
++          SecurityOrigin::Create(request.Url()).get())) {
++    const auto* settings = worker->GetWorkerSettings();
++    AddWorkerUserAgentHeaders(
++        worker->GetUserAgentMetadata(), *policy,
++        global_scope_->GetSecurityOrigin()->ToUrlOrigin(),
++        settings ? settings->GetClientHints() : EnabledClientHints(),
++        [&](std::string_view name, std::string value) {
++          request.SetHttpHeaderField(
++              AtomicString(String::FromUtf8(name)),
++              AtomicString(String::FromUtf8(value)));
++        });
++  }
++
+   // TODO(crbug.com/1315612): WARNING: This bypasses the permissions policy.
+   // Unfortunately, workers lack a permissions policy and to derive proper hints
+   // https://github.com/w3c/webappsec-permissions-policy/issues/207.
+@@ -331,6 +353,14 @@
+   return web_context_->CreateResourceLoadInfoNotifierWrapper();
+ }
+ 
++const network::PermissionsPolicy* WorkerFetchContext::GetPermissionsPolicy()
++    const {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("vanta-worker-ua-ch")) {
++    return global_scope_->GetSecurityContext().GetPermissionsPolicy();
++  }
++  return nullptr;
++}
++
+ void WorkerFetchContext::SetFirstPartyCookie(ResourceRequest& out_request) {
+   if (out_request.SiteForCookies().IsNull())
+     out_request.SetSiteForCookies(GetSiteForCookies());
+diff --git a/third_party/blink/renderer/core/loader/worker_fetch_context.h b/third_party/blink/renderer/core/loader/worker_fetch_context.h
+--- a/third_party/blink/renderer/core/loader/worker_fetch_context.h
++++ b/third_party/blink/renderer/core/loader/worker_fetch_context.h
+@@ -84,6 +84,7 @@
+                       WebScopedVirtualTimePauser&,
+                       ResourceType) override;
+   void AddAdditionalRequestHeaders(ResourceRequest&) override;
++  const network::PermissionsPolicy* GetPermissionsPolicy() const override;
+   void FillInitiatorInfo(FetchInitiatorInfo& initiator_info) override;
+   void AddResourceTiming(mojom::blink::ResourceTimingInfoPtr,
+                          const AtomicString& initiator_type) override;
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+@@ -515,6 +515,8 @@
+     auto* frame = window->GetFrame();
+     parent_devtools_token = frame->GetDevToolsFrameToken();
+     settings = std::make_unique<WorkerSettings>(frame->GetSettings());
++    settings->SetClientHints(
++        frame->GetClientHintsPreferences().GetEnabledClientHints());
+     agent_group_scheduler_compositor_task_runner =
+         execution_context->GetScheduler()
+             ->ToFrameScheduler()
+diff --git a/third_party/blink/renderer/core/workers/worker_settings.cc b/third_party/blink/renderer/core/workers/worker_settings.cc
+--- a/third_party/blink/renderer/core/workers/worker_settings.cc
++++ b/third_party/blink/renderer/core/workers/worker_settings.cc
+@@ -40,6 +40,7 @@
+       old_settings->strictly_block_blockable_mixed_content_;
+   new_settings->generic_font_family_settings_ =
+       old_settings->generic_font_family_settings_;
++  new_settings->client_hints_ = old_settings->client_hints_;
+   return new_settings;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_settings.h b/third_party/blink/renderer/core/workers/worker_settings.h
+--- a/third_party/blink/renderer/core/workers/worker_settings.h
++++ b/third_party/blink/renderer/core/workers/worker_settings.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_WORKER_SETTINGS_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_WORKER_SETTINGS_H_
+ 
++#include "third_party/blink/public/common/client_hints/enabled_client_hints.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/fonts/generic_font_family_settings.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+@@ -27,6 +28,9 @@
+                  const GenericFontFamilySettings& generic_font_family_settings);
+ 
+   static std::unique_ptr<WorkerSettings> Copy(WorkerSettings*);
++
++  void SetClientHints(const EnabledClientHints& hints) { client_hints_ = hints; }
++  const EnabledClientHints& GetClientHints() const { return client_hints_; }
+ 
+   bool DisableReadingFromCanvas() const { return disable_reading_from_canvas_; }
+   bool GetStrictMixedContentChecking() const {
+@@ -56,6 +60,7 @@
+   bool strictly_block_blockable_mixed_content_ = false;
+ 
+   GenericFontFamilySettings generic_font_family_settings_;
++  EnabledClientHints client_hints_;
+ };
+ 
+ }  // namespace blink
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -118,6 +118,7 @@
+   }
+ 
+   auto* command_line = base::CommandLine::ForCurrentProcess();
++  command_line->AppendSwitch("vanta-worker-ua-ch");
+   // Use ChromeCommandLinePrefStore to feed the existing profile language and
+   // WebRTC preferences into renderer initialization and NetworkContextParams.
+   // Only these public preferences are projected from the inherited snapshot.
+diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
+--- a/third_party/blink/public/common/BUILD.gn
++++ b/third_party/blink/public/common/BUILD.gn
+@@ -130,6 +130,7 @@
+     "chrome_debug_urls.h",
+     "client_hints/client_hints.h",
+     "client_hints/enabled_client_hints.h",
++    "client_hints/worker_ua_headers.h",
+     "context_menu_data/context_menu_data.h",
+     "context_menu_data/context_menu_params_builder.h",
+     "context_menu_data/edit_flags.h",

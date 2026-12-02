@@ -1,0 +1,12 @@
+    "//build:branding_buildflags",
+    "//components/version_info",
+    "//net",
+    "//third_party/blink/public/common:headers",
+    "//ui/base",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "origin_trials/component_updater_utils_unittest.cc",

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 const START_LIMIT: Duration = Duration::from_secs(10);
 pub const MAX_RUNTIME: usize = 64 * 1024;
+const CHROMIUM_MAJOR: u32 = 159;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,6 +32,36 @@ pub struct ProfilePreferences {
     pub languages: Option<Vec<String>>,
     pub timezone: Option<String>,
     pub webrtc_policy: Option<WebRtcPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<UserAgentIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_families: Option<Vec<String>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserAgentIdentity {
+    pub product_version: String,
+    pub platform: String,
+    pub chromium_major: u32,
+}
+
+impl UserAgentIdentity {
+    fn validate(&self) -> bool {
+        let platform_matches = (cfg!(target_os = "macos") && self.platform == "macOS")
+            || (cfg!(target_os = "windows") && self.platform == "Windows");
+        let components = self.product_version.split('.');
+        platform_matches
+            && self.chromium_major == CHROMIUM_MAJOR
+            && self.product_version.len() <= 32
+            && components.clone().count() <= 4
+            && components.into_iter().all(|part| {
+                !part.is_empty()
+                    && (part == "0" || !part.starts_with('0'))
+                    && part.bytes().all(|c| c.is_ascii_digit())
+                    && part.parse::<u32>().is_ok()
+            })
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -38,6 +69,7 @@ pub struct ProfilePreferences {
 pub enum WebRtcPolicy {
     Default,
     ProxyOnly,
+    Disabled,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -77,6 +109,13 @@ fn supported_timezone(zone: &str) -> bool {
 }
 
 impl Runtime {
+    fn requires_webrtc_policy(&self) -> bool {
+        matches!(
+            self.fingerprint.as_ref().and_then(|p| p.webrtc_policy),
+            Some(WebRtcPolicy::ProxyOnly | WebRtcPolicy::Disabled)
+        )
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if serde_json::to_vec(self)?.len() > MAX_RUNTIME {
             return Err(invalid());
@@ -107,6 +146,15 @@ impl Runtime {
         }
         if let Some(config) = &self.fingerprint {
             if config.schema_version != 1
+                || config.user_agent.as_ref().is_some_and(|ua| !ua.validate())
+                || config.font_families.as_ref().is_some_and(|families| {
+                    families.len() > 64
+                        || !families.iter().all(|family| {
+                            family.len() <= 128
+                                && !family.trim().is_empty()
+                                && family.chars().all(|c| !c.is_control())
+                        })
+                })
                 || config.languages.as_ref().is_some_and(|tags| {
                     tags.is_empty() || tags.len() > 8 || !tags.iter().all(|tag| language_tag(tag))
                 })
@@ -456,15 +504,21 @@ fn bootstrap(
         return Err(crate::platform::denied());
     }
     let configured = runtime.fingerprint.is_some();
-    serde_json::to_writer(
-        &mut input,
-        &json!({"version":1,"profileId":id,"generation":generation,"runtime":runtime}),
-    )?;
+    let requires_webrtc = runtime.requires_webrtc_policy();
+    let mut launch_frame =
+        json!({"version":1,"profileId":id,"generation":generation,"runtime":runtime});
+    if requires_webrtc {
+        launch_frame["webrtcPolicyVersion"] = json!(1);
+    }
+    serde_json::to_writer(&mut input, &launch_frame)?;
     input.write_all(b"\n")?;
     drop(input);
     let mut expected = json!({"ready":launch,"pid":pid});
     if configured {
         expected["fingerprintVersion"] = json!(1);
+    }
+    if requires_webrtc {
+        expected["webrtcPolicyVersion"] = json!(1);
     }
     if frame(reader)? != expected {
         return Err(crate::platform::denied());

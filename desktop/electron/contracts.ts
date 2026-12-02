@@ -22,8 +22,17 @@ export interface ProfilePreferences {
   languages?: string[] | null;
   /** A supported macOS IANA time zone, such as Asia/Tokyo. */
   timezone?: string | null;
-  /** proxy_only requires a proxy and disables non-proxied UDP. */
-  webrtc_policy?: "default" | "proxy_only" | null;
+  /** proxy_only requires a proxy. disabled closes the browser's P2P network path. */
+  webrtc_policy?: "default" | "proxy_only" | "disabled" | null;
+  /** Optional Vanta product identity. The platform and Chromium major must match the running build. */
+  user_agent?: ProfileUserAgent | null;
+  /** Permission-gated Local Font Access allowlist. An empty array exposes no families. */
+  font_families?: string[] | null;
+}
+export interface ProfileUserAgent {
+  product_version: string;
+  platform: "macOS" | "Windows";
+  chromium_major: number;
 }
 export interface ProfileProxy {
   scheme: "http" | "https" | "socks5";

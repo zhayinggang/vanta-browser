@@ -35,6 +35,32 @@ HOOKS = {
     "chrome/browser/chrome_content_browser_client.cc": ['url->path() == "/people"', "auth_info.is_proxy", "vanta::ProxyCredentials("],
     "chrome/common/BUILD.gn": ['"//vanta/auth_strip:host"'],
     "vanta/auth_strip/BUILD.gn": ['source_set("host")', '"launch_channel.cc"'],
+    "vanta/auth_strip/launch_channel.cc": ['frame.Set("webrtcPolicyVersion", 1)'],
+    "content/browser/browser_interface_binders.cc": [
+        'HasSwitch("vanta-p2p-disabled")', "NoOpP2PSocketManager::Create(",
+    ],
+    "content/browser/network_service_instance_impl.cc": [
+        '"vanta-p2p-require-proxy"', "WithExtraCommandLineSwitches(std::move(network_switches))",
+    ],
+    "services/network/p2p/socket_manager.cc": [
+        "SendNetworkList({}, net::IPAddress(), net::IPAddress());",
+        "require_proxy && !IsTcpRelaySocket(type)",
+    ],
+    "services/network/proxy_resolving_client_socket.cc": [
+        "if (require_proxy_)", "return net::ERR_NO_SUPPORTED_PROXIES;",
+    ],
+    "content/browser/worker_host/worker_script_fetcher.cc": [
+        "GetAllowedClientHintsFromSource(request_initiator, &hints)", "blink::AddWorkerUserAgentHeaders(",
+    ],
+    "third_party/blink/renderer/core/loader/worker_fetch_context.cc": [
+        "AddWorkerUserAgentHeaders(", "WorkerFetchContext::GetPermissionsPolicy()",
+    ],
+    "components/embedder_support/user_agent_utils.cc": [
+        'GetUserAgentInternal(), " Vanta/", product_version', "GetUserAgentBrandFullVersionListInternal(product_full)",
+    ],
+    "content/browser/font_access/font_enumeration_cache.cc": [
+        "vanta::HasLocalFontAllowlist()", "vanta::IsLocalFontFamilyAllowed(font.family())",
+    ],
 }
 
 def build_args(platform, cpu):
