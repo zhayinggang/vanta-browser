@@ -2,8 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { lstat, readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import type { Reply, Request } from "./contracts";
-import { decodeReply } from "./protocol";
+import type { Reply, Request, SyncStatusEvent } from "./contracts";
+import { decodeCloudData, decodeReply, decodeSyncEvents } from "./protocol";
 
 async function endpoint(directory: string) {
   const keyPath = join(directory, "daemon.key");
@@ -22,8 +22,37 @@ async function endpoint(directory: string) {
   return { path, key };
 }
 
-type DaemonReply = Reply & { openAccount?: boolean };
-export async function callDaemon(directory: string, request: Request | { method: "pollAccount" }): Promise<DaemonReply> {
+type DaemonRequest = Request | { method: "pollAccount" };
+type DaemonReply = Reply & { openAccount?: boolean; syncEvents?: SyncStatusEvent[]; data?: ReturnType<typeof decodeCloudData> };
+
+function replyTimeout(method: DaemonRequest["method"]): number {
+  switch (method) {
+    case "state": case "pollAccount": case "profileStatus": return 5000;
+    case "uploadExtension": case "favoriteExtension": return 60000;
+    case "stageProfileExtension": return 180000;
+    default: return 45000;
+  }
+}
+
+export function decodeDaemonReply(raw: Record<string, unknown>, request: DaemonRequest): DaemonReply {
+  const processProfile = request.method === "startProfile" || request.method === "stopProfile" || request.method === "profileStatus"
+    ? request.profileId : undefined;
+  const reply = decodeReply(raw, processProfile);
+  if (!reply.ok) return reply;
+  if (request.method === "pollAccount") {
+    return { ...reply, openAccount: raw.openAccount === true,
+      syncEvents: reply.state.account === null ? [] : decodeSyncEvents(raw.syncEvents) };
+  }
+  const data = decodeCloudData(request.method, raw.data);
+  if (data === undefined) return reply;
+  if (reply.state.account === null) throw Error("unexpected cloud data");
+  const expectedId = request.method === "getProfile" ? request.profileId : request.method === "saveProfile" ? request.input.id : undefined;
+  if (expectedId !== undefined && !("id" in data && data.id === expectedId))
+    throw Error("unexpected profile");
+  return { ...reply, data };
+}
+
+export async function callDaemon(directory: string, request: DaemonRequest): Promise<DaemonReply> {
   try {
     const { path, key } = await endpoint(directory);
     const nonce = randomBytes(32).toString("hex");
@@ -31,34 +60,40 @@ export async function callDaemon(directory: string, request: Request | { method:
     return await new Promise<DaemonReply>((resolve, reject) => {
       const socket = createConnection(path);
       let verified = false;
-      let buffer = Buffer.alloc(0);
-      const timer = setTimeout(() => socket.destroy(Error("timeout")), request.method === "startProfile" ? 12000 : 5000);
+      let chunks: Buffer[] = [];
+      let queuedBytes = 0;
+      const timer = setTimeout(() => socket.destroy(Error("timeout")), replyTimeout(request.method));
       socket.on("connect", () => socket.write(JSON.stringify({ hello: 1, mutual: 1, nonce }) + "\n"));
       socket.on("data", (chunk: Buffer) => {
         try {
-          if (buffer.length + chunk.length > 1024 * 1024) throw Error("oversized frame");
-          buffer = Buffer.concat([buffer, chunk]);
-          const newline = buffer.indexOf(10);
+          queuedBytes += chunk.length;
+          if (queuedBytes > (verified ? 16 * 1024 * 1024 : 4096)) throw Error("oversized frame");
+          chunks.push(chunk);
+          const newline = chunk.indexOf(10);
           if (newline === -1) return;
-          if (newline !== buffer.length - 1) throw Error("unexpected frames");
-          const msg = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
-          buffer = Buffer.alloc(0);
+          if (newline !== chunk.length - 1) throw Error("unexpected frames");
+          const msg = JSON.parse(Buffer.concat(chunks, queuedBytes).subarray(0, queuedBytes - 1).toString("utf8"));
+          chunks = [];
+          queuedBytes = 0;
           if (!verified) {
             if (typeof msg?.proof !== "string" || !/^[a-f0-9]{64}$/.test(msg.proof) ||
                 !timingSafeEqual(proof, Buffer.from(msg.proof, "hex"))) throw Error("untrusted daemon");
             verified = true;
             if (msg.challenge !== undefined && (typeof msg.challenge !== "string" || !/^[a-f0-9]{32}$/.test(msg.challenge)))
               throw Error("invalid challenge");
-            if (("profileId" in request || request.method === "pollAccount") && !msg.challenge) throw Error("daemon lacks process protocol");
+            if (request.method !== "state" && !msg.challenge) throw Error("daemon lacks mutual authentication");
             const clientProof = msg.challenge && createHmac("sha256", key)
               .update("vanta-client-v1:" + nonce + ":" + msg.challenge).digest("hex");
-            socket.write(JSON.stringify({ id: nonce, request, clientProof }) + "\n");
+            const envelope = JSON.stringify({ id: nonce, request, clientProof }) + "\n";
+            if (Buffer.byteLength(envelope) > 65536) {
+              resolve({ ok: false, error: "invalid_argument" });
+              socket.destroy();
+              return;
+            }
+            socket.write(envelope);
           } else {
             if (msg?.id !== nonce) throw Error("invalid request id");
-            const processProfile = "profileId" in request && request.method !== "setProfileRuntime"
-              ? request.profileId : undefined;
-            const reply = decodeReply(msg, processProfile);
-            resolve(request.method === "pollAccount" && reply.ok ? { ...reply, openAccount: msg.openAccount === true } : reply);
+            resolve(decodeDaemonReply(msg, request));
             socket.destroy();
           }
         } catch { socket.destroy(Error("invalid daemon response")); }

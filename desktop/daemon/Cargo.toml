@@ -6,16 +6,22 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+bytes = "1"
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.12"
+prost = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+spki = "0.7"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 vanta-core = { path = "../../core-sdk/crates/core-sync" }
+zip = { version = "6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -2,6 +2,7 @@
 package realtime
 
 import (
+	"context"
 	"strings"
 	"sync"
 
@@ -33,6 +34,7 @@ type subscriber struct {
 	events    chan Notice
 	done      chan struct{}
 	cause     closeCause // Read only after done closes.
+	tracked   bool       // Protected by the hub mutex. A removed client still has a socket.
 }
 
 func (s *subscriber) stopped() (closeCause, bool) {
@@ -48,9 +50,13 @@ type Hub struct {
 	mu       sync.Mutex
 	accounts map[string]map[*subscriber]struct{}
 	closed   bool
+	active   int
+	drained  chan struct{}
 }
 
-func NewHub() *Hub { return &Hub{accounts: make(map[string]map[*subscriber]struct{})} }
+func NewHub() *Hub {
+	return &Hub{accounts: make(map[string]map[*subscriber]struct{}), drained: make(chan struct{})}
+}
 
 func (h *Hub) subscribe(p auth.Principal) *subscriber {
 	p.UserID, p.SessionID, p.DeviceID = strings.ToLower(p.UserID), strings.ToLower(p.SessionID), strings.ToLower(p.DeviceID)
@@ -66,6 +72,8 @@ func (h *Hub) subscribe(p auth.Principal) *subscriber {
 		h.accounts[p.UserID] = make(map[*subscriber]struct{})
 	}
 	h.accounts[p.UserID][s] = struct{}{}
+	s.tracked = true
+	h.active++
 	return s
 }
 
@@ -73,6 +81,13 @@ func (h *Hub) unsubscribe(s *subscriber) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.remove(s, closeNormal)
+	if s.tracked {
+		s.tracked = false
+		h.active--
+		if h.closed && h.active == 0 {
+			close(h.drained)
+		}
+	}
 }
 
 func (h *Hub) remove(s *subscriber, cause closeCause) {
@@ -124,10 +139,26 @@ func (h *Hub) Revoke(sessions []string) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
 	h.closed = true
 	for _, peers := range h.accounts {
 		for peer := range peers {
 			h.remove(peer, closeUnavailable)
 		}
+	}
+	if h.active == 0 {
+		close(h.drained)
+	}
+}
+
+// Wait waits for the handlers to close the upgraded sockets after Close.
+func (h *Hub) Wait(ctx context.Context) error {
+	select {
+	case <-h.drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

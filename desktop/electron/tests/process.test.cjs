@@ -1,9 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { profileId, decodeReply, runtimeRequest } = require("../../dist-electron/protocol");
+const { profileId, cloudRequest, decodeReply, runtimeRequest } = require("../../dist-electron/protocol");
+const { decodeDaemonReply } = require("../../dist-electron/daemon");
 const { randomUUID } = require("node:crypto");
 const id = randomUUID();
 const state = { account: null, profiles: [], sync: null };
+const activeState = { account: randomUUID(), profiles: [], sync: null, authStatus: "active" };
+const crxId = "ab".repeat(16);
+const sha256 = "ef".repeat(32);
 
 test("process commands accept a canonical local profile identifier", () => {
   assert.equal(profileId(id.toUpperCase()), id);
@@ -82,4 +86,177 @@ test("preload delivers early account requests and removes unsubscribed listeners
   assert.equal(channel, "vanta:setProfileRuntime");
   assert.equal(args.profileId, id);
   assert.deepEqual(args.input, input);
+});
+
+test("cloud commands allow canonical bounded domain inputs only", () => {
+  const fingerprint = { schema_version: 1, platform: "macos", user_agent: "fixture-agent",
+    screen: { width: 1920, height: 1080, device_pixel_ratio: 2 },
+    client_hints: { brands: [{ brand: "Chrome", version: "159" }] }, location: { latitude: 60, longitude: -31 } };
+  const input = { id, name: "Work", bookmarkMode: "profile_isolated", fingerprint, proxy: null };
+  assert.deepEqual(cloudRequest("saveProfile", input), { method: "saveProfile", input });
+  assert.equal(cloudRequest("saveProfile", { ...input, account: activeState.account }), undefined);
+  assert.equal(cloudRequest("saveProfile", { ...input, proxy: undefined }), undefined);
+  assert.equal(cloudRequest("saveProfile", { ...input, fingerprint: { ...fingerprint, screen: { ...fingerprint.screen, password: "fixture" } } }), undefined);
+  assert.deepEqual(cloudRequest("generateProfile", { platform: "windows", templateId: id }), { method: "generateProfile", platform: "windows", templateId: id });
+  assert.deepEqual(cloudRequest("syncNow", undefined), { method: "syncNow" });
+  assert.deepEqual(cloudRequest("resolveInitialBookmarks", { profileId: id, choice: "overwrite" }), { method: "resolveInitialBookmarks", profileId: id, choice: "overwrite" });
+  assert.equal(cloudRequest("resolveInitialBookmarks", { profileId: id, choice: "erase" }), undefined);
+  assert.equal(cloudRequest("uploadExtension", { path: "/tmp/private.crx" }), undefined);
+  assert.equal(cloudRequest("stageProfileExtension", { profileId: id, assignmentId: id, path: "/tmp/private.crx" }), undefined);
+
+  const global = { crxId, version: "1.2.3", scope: "global", targetProfileId: null, enabled: false, autoUpdate: false };
+  assert.deepEqual(cloudRequest("saveExtensionAssignment", global), { method: "saveExtensionAssignment", input: global });
+  assert.deepEqual(cloudRequest("saveExtensionAssignment", { ...global, scope: "profile", targetProfileId: id.toUpperCase() }).input,
+    { ...global, scope: "profile", targetProfileId: id });
+  assert.equal(cloudRequest("saveExtensionAssignment", { ...global, targetProfileId: id }), undefined);
+  assert.equal(cloudRequest("saveExtensionAssignment", { ...global, version: "1.65536" }), undefined);
+  assert.equal(cloudRequest("saveExtensionAssignment", { ...global, autoUpdate: undefined }), undefined);
+});
+
+test("cloud reply projections drop proxy credentials, tokens, raw paths and signed URLs", () => {
+  const secret = "fixture-secret";
+  const fingerprint = { schema_version: 1, graphics: { webgl_vendor: "fixture" }, client_hints: { brands: [{ brand: "fixture", version: "2" }] } };
+  const data = { id, name: "Work", bookmarkMode: "profile_isolated", fingerprint, hasProxy: true };
+  const reply = { ok: true, state: { ...activeState, refreshToken: secret }, accessToken: secret, data: {
+    ...data, proxy: { password: secret }, fingerprint: { ...fingerprint, token: secret,
+      graphics: { ...fingerprint.graphics, secret }, client_hints: { brands: [{ ...fingerprint.client_hints.brands[0], secret }] } },
+  } };
+  assert.deepEqual(decodeDaemonReply(reply, { method: "getProfile", profileId: id }), { ok: true, state: activeState, data });
+  assert.deepEqual(decodeDaemonReply(reply, { method: "saveProfile", input: { id } }).data,
+    { id, name: "Work", bookmarkMode: "profile_isolated" });
+  assert.throws(() => decodeDaemonReply(reply, { method: "getProfile", profileId: randomUUID() }));
+  assert.throws(() => decodeDaemonReply({ ...reply, state }, { method: "getProfile", profileId: id }));
+  const staged = { kind: "crx", extensionId: crxId, version: "1.2.3", sha256 };
+  assert.deepEqual(decodeDaemonReply({ ...reply, data: { ...staged, path: secret, downloadUrl: secret } }, {
+    method: "stageProfileExtension", profileId: id, assignmentId: id,
+  }), { ok: true, state: activeState, data: staged });
+  const assignment = { id, crxId, version: "1.2.3", sha256, scope: "profile", targetProfileId: id, enabled: true, autoUpdate: false };
+  assert.deepEqual(decodeDaemonReply({ ...reply, data: [{ ...assignment, download: { downloadUrl: secret } }] }, {
+    method: "listExtensions", profileId: id,
+  }).data, [assignment]);
+  const bookmark = { id, parentId: null, rootKind: "bookmark_bar", nodeType: "folder", title: "", url: null, rankKey: "F000000000000000" };
+  assert.deepEqual(decodeDaemonReply({ ...reply, data: [{ ...bookmark, secret }] }, { method: "getBookmarkTree" }).data, [bookmark]);
+  assert.throws(() => decodeDaemonReply({ ...reply, data: undefined }, { method: "getBookmarkTree" }));
+});
+
+test("poll projects sync status only for authenticated accounts, retaining revision and initial choice", () => {
+  const sync = { phase: "offline_pending", pending: 2, lastSuccessMs: null, awaitingInitialChoice: true };
+  const event = { scopeId: "00000000-0000-0000-0000-000000000000", state: sync, revision: 3, awaitingInitialChoice: true };
+  const raw = { ok: true, openAccount: true, state: { ...activeState, sync }, syncEvents: [{ ...event, token: "fixture", state: { ...sync, url: "fixture" } }] };
+  const got = decodeDaemonReply(raw, { method: "pollAccount" });
+  assert.deepEqual(got.syncEvents, [event]);
+  assert.equal(got.openAccount, true);
+  assert.deepEqual(got.state.sync, sync);
+  assert.deepEqual(decodeDaemonReply({ ...raw, state: { ...state, authStatus: "revoked" } }, { method: "pollAccount" }).syncEvents, []);
+  assert.throws(() => decodeDaemonReply({ ...raw, state: { ...state, authStatus: "active" } }, { method: "pollAccount" }));
+});
+
+test("preload exposes cloud calls and clears previous-account sync events on revocation", async () => {
+  const { EventEmitter } = require("node:events");
+  const { readFileSync } = require("node:fs");
+  const { runInNewContext } = require("node:vm");
+  const ipcRenderer = new EventEmitter();
+  ipcRenderer.invoke = async (...args) => args;
+  let api;
+  const contextBridge = { exposeInMainWorld(_name, value) { api = value; } };
+  runInNewContext(readFileSync(require.resolve("../../dist-electron/preload"), "utf8"), {
+    exports: {}, queueMicrotask, require: () => ({ ipcRenderer, contextBridge }),
+  });
+  assert.deepEqual(await api.uploadExtension("/tmp/injected.crx"), ["vanta:uploadExtension"]);
+  assert.deepEqual(await api.getBookmarkTree(id), ["vanta:getBookmarkTree", id]);
+  const [method, selection] = await api.resolveInitialBookmarks("merge", id);
+  assert.equal(method, "vanta:resolveInitialBookmarks");
+  assert.deepEqual({ ...selection }, { choice: "merge", profileId: id });
+  const sync = { scopeId: id, state: { phase: "synced", pending: 0, lastSuccessMs: 1 }, revision: 1 };
+  const auth = { account: activeState.account, authStatus: "active" };
+  const revoked = { account: null, authStatus: "revoked" };
+  ipcRenderer.emit("vanta:authStateChanged", { native: true }, auth);
+  ipcRenderer.emit("vanta:syncStatusChanged", { native: true }, sync);
+  const events = [];
+  const unsubscribe = api.onSyncStatusChanged((...args) => events.push(args));
+  await Promise.resolve();
+  assert.deepEqual(events, [[sync]]);
+  unsubscribe();
+  ipcRenderer.emit("vanta:authStateChanged", { native: true }, revoked);
+  ipcRenderer.emit("vanta:syncStatusChanged", { native: true }, sync);
+  api.onSyncStatusChanged((...args) => events.push(args));
+  const statuses = [];
+  api.onAuthStateChanged((...args) => statuses.push(args));
+  await Promise.resolve();
+  assert.deepEqual(events, [[sync]]);
+  assert.deepEqual(statuses, [[revoked]]);
+});
+
+test("main requires the trusted top frame and keeps extension selection native and account bound", async () => {
+  const { EventEmitter } = require("node:events");
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { pathToFileURL } = require("node:url");
+  const { runInNewContext } = require("node:vm");
+  const main = require.resolve("../../dist-electron/main");
+  const commands = new Map();
+  const calls = [];
+  let active = activeState;
+  let pick;
+  let win;
+  let holdTree;
+  class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      win = this;
+      this.webContents = new EventEmitter();
+      Object.assign(this.webContents, {
+        setWindowOpenHandler() {}, isDestroyed: () => false, isLoadingMainFrame: () => false,
+        mainFrame: { send() {} },
+      });
+    }
+    loadFile(page) { this.webContents.mainFrame.url = pathToFileURL(page).href; }
+  }
+  const app = new EventEmitter();
+  Object.assign(app, { setName() {}, getPath: () => "/tmp", whenReady: () => new Promise(() => {}) });
+  const callsTo = method => calls.filter(call => call.method === method);
+  const callDaemon = async (_directory, request) => {
+    calls.push({ ...request });
+    if (request.method === "logout") active = state;
+    const response = { ok: true, state: active };
+    if (request.method === "getBookmarkTree" && holdTree) await holdTree();
+    return response;
+  };
+  const context = {
+    __dirname: join(main, ".."), exports: {}, process,
+    require: specifier => {
+      if (specifier === "electron") return { app, BrowserWindow, dialog: { showOpenDialog: (...args) => pick(...args) }, ipcMain: { handle: (channel, fn) => commands.set(channel, fn) } };
+      if (specifier === "./daemon") return { callDaemon };
+      return require(specifier === "./protocol" ? "../../dist-electron/protocol" : specifier);
+    },
+  };
+  runInNewContext(readFileSync(main, "utf8") + "\nexports.openWindowForTest = openWindow;", context);
+  context.exports.openWindowForTest();
+  const senderFrame = win.webContents.mainFrame;
+  const upload = commands.get("vanta:uploadExtension");
+  const tree = commands.get("vanta:getBookmarkTree");
+  assert.equal((await tree({ senderFrame: { ...senderFrame } }, id)).error, "unauthorized");
+  assert.equal((await tree({ senderFrame }, "../profile")).error, "invalid_argument");
+  assert.equal((await upload({ senderFrame }, "/tmp/injected.crx")).error, "invalid_argument");
+  pick = async () => ({ canceled: true, filePaths: [] });
+  assert.equal((await upload({ senderFrame })).error, "invalid_argument");
+  const path = "/tmp/native-fixture.crx";
+  pick = async () => {
+    active = { ...activeState, account: randomUUID() };
+    return { canceled: false, filePaths: [path] };
+  };
+  assert.equal((await upload({ senderFrame })).error, "unauthorized");
+  assert.deepEqual(callsTo("uploadExtension"), []);
+  pick = async () => ({ canceled: false, filePaths: [path] });
+  assert.equal((await upload({ senderFrame })).ok, true);
+  assert.deepEqual(callsTo("uploadExtension"), [{ method: "uploadExtension", path, expectedAccount: active.account }]);
+  assert.equal((await tree({ senderFrame }, id)).ok, true);
+  assert.deepEqual(callsTo("getBookmarkTree"), [{ method: "getBookmarkTree", profileId: id }]);
+  let releaseTree;
+  const started = new Promise(resolve => { holdTree = () => new Promise(done => { releaseTree = done; resolve(); }); });
+  const stale = tree({ senderFrame }, id);
+  await started;
+  assert.equal((await commands.get("vanta:logout")({ senderFrame }, true)).ok, true);
+  releaseTree();
+  assert.equal((await stale).error, "unauthorized");
 });

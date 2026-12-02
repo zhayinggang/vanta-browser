@@ -13,11 +13,13 @@
 !.env.template
 *.key
 *.pem
+*.p8
 *.p12
 *.pfx
 *.jks
 *.keystore
 *.mobileprovision
+*.provisionprofile
 keystore.properties
 key.properties
 
@@ -47,10 +49,18 @@ netlog*.json
 # Generated files
 __pycache__/
 *.pyc
+*.apk
+*.aab
+*.ipa
+*.xcarchive/
+*.crx
+!/core-sdk/crates/core-sync/tests/support/rsa-v1.crx
 core-sdk/target/
 desktop/node_modules/
 desktop/dist/
 desktop/dist-electron/
+desktop/test-results/
+desktop/playwright-report/
 desktop/daemon/target/
 server/bin/
 mobile/android/.gradle/

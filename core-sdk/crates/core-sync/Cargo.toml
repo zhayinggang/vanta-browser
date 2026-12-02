@@ -16,20 +16,30 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
+[[example]]
+name = "ffi-smoke-driver"
+path = "../../tests/ffi_smoke_driver.rs"
+
 [dependencies]
 async-trait = "0.1"
+futures-util = { version = "0.3", features = ["sink"] }
+prost = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+spki = "0.7"
+tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["parsing"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "fs", "io-util"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 uniffi = "0.31"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tempfile = "3"

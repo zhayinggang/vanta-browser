@@ -457,3 +457,265 @@ SDK 使用两个 WAL 读连接和一个串行写连接。按账号与作用域�
 宿主通过新增接口展示首次选择及手动恢复。前后台与 WSS 通知补偿由 T-204 接续。按当前全仓计划下一项可领取 **T-110 恢复演练**，跨端 SDK 可接续 **T-204 前后台、推送补偿及回调关闭**。
 
 提交前同步了桌面 Daemon 的独立锁文件，以纳入 SDK 的 HTTPS 依赖。已复跑 `make check`、`make test-db`、SDK 格式检查、后端路由竞态测试和 Daemon 锁定依赖检查及测试，均通过。Git 忽略本地数据库、SQLite 辅助文件和 PostgreSQL 转储。
+
+## 2026-12-02 · T-110 PostgreSQL 时间点恢复演练
+
+在隔离的 PostgreSQL 16 容器用 `pg_basebackup` 生成物理全备，并用 `pg_verifybackup` 验证。全备之后提交目标数据，再用数据库时间确定恢复点。继续提交更晚的变更并归档对应 WAL。停止主库后，从全备副本通过归档回放恢复至目标时间并提升为可写实例。
+
+`bash server/ops/restore_test.sh` 实跑通过。恢复实例的书签水位、节点、历史后像、会话、刷新摘要历史和幂等回执与目标快照逐项相等。脚本自动删除本次创建的容器和数据卷。
+
+## 2026-12-02 · T-111 脱敏指标与网关弹性验证
+
+API 的 `/metrics` 仅接受回环访问，提供可聚合的延迟直方图、计数器和单实例比率。P95 采样成功推拉请求的服务端耗时，以直方图区间上界估算。冲突率使用已鉴权推送中的 HTTP 409。离线补传按有 `X-Vanta-Sync-Replay: offline` 标记或命中持久回执的已鉴权推送计数，以收到成功响应的占比报告。客户端首次补传可通过该可选标记计入指标，标记仅用于统计。
+
+请求日志使用路由模板、方法、响应状态和耗时。异常及传输告警使用固定事件名。红线断言覆盖站点 URL、请求参数、密码、Bearer 和刷新令牌及账号标识。服务关停最多等 5 秒让 WSS 处理器发出关闭帧并释放连接。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `bash server/ops/gateway_failover.sh && cd server && go test -race ./internal/observability/... && go test ./...` | 通过。真实 Redis 暂停期间，冻结推送收到 503。恢复 Redis 并滚动重启两个实际 API 进程后，客户端用原游标补拉、用原字节重传。两端汇合到版本 3，数据库保留两条原始回执。生产日志与指标脱敏扫描通过。 |
+| `cd server && go vet ./... && go test -race ./internal/realtime/... ./cmd/api` | 通过。覆盖旧 WSS 连接排空。 |
+| `make test-db`、`make test-contracts` | 既有 PostgreSQL、Redis 集成回归和 SQL、OpenAPI 契约校验通过。 |
+
+复查 Docker 标签，演练容器与数据卷已清理。Phase 1 后端验收完成。
+
+## 2026-12-02 · T-204 前后台、推送补偿及回调关闭
+
+SDK 使用已鉴权的 TLS 1.3 连接接收 WSS 通知。重连退避从 1 秒倍增至 60 秒基准上限，并加入抖动。前台先建立 WSS 再补拉，周期补拉兜底。通知合并到各作用域的最大目标水位，已应用游标仅由 HTTPS 补拉事务推进。后台断开 WSS，本地书签编辑通过 SQLite WAL 事务持久化。宿主使用 `set_bookmark_scope` 切换环境或书签视图。关闭、切换绑定和退出登录立即使旧代数失效，关闭完成前等待已进入的回调退出。
+
+`cd core-sdk && cargo test --test lifecycle --locked` 6/6 通过。回环 TLS 测试覆盖前后台、推送合并、重连补偿、续期、吊销、跨绑定隔离及回调关闭。
+
+## 2026-12-02 · T-205 环境及扩展缓存
+
+SQLite v3 按服务源与账号隔离环境摘要和扩展索引。环境运行时配置通过受鉴权的 HTTPS 请求交给当前绑定的宿主，代理账密不写入普通缓存或日志。私有扩展按环境覆盖规则选择，从授权下载地址获取字节，验证 SHA-256、CRX3 签名和扩展标识、Manifest V3 与声明版本。并发请求复用同一次下载。校验完成后原子发布并更新缓存索引，失败时仍可使用旧版本。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd core-sdk && cargo test --test cache --locked` | 9/9 通过。覆盖敏感字段落盘扫描、缓存隔离、取消、重复下载、离线重用、校验失败及旧版本保留。 |
+| `cd core-sdk && cargo check --workspace --all-targets --locked && cargo test --workspace --locked && sh scripts/test-ffi.sh` | 56 项 Rust 测试及 C ABI 冒烟测试通过。 |
+| `make test-sdk`、`make bindings`、`cd core-sdk && cargo fmt --all -- --check` | 通过。已生成 Swift 和 Kotlin 绑定并核对作用域切换与环境读取入口。 |
+
+桌面 Daemon 的独立锁文件待宿主集成时纳入新增的 SDK 依赖。仓库内的 `cargo check --manifest-path desktop/daemon/Cargo.toml --all-targets --locked --offline` 因锁文件需更新而返回失败。在隔离副本更新锁文件后，同一锁定检查通过。
+
+下一项可领取 **T-206 完成桌面 C ABI 与所有权验证** 或 **T-207 打包移动绑定和目标库**。
+
+## 2026-12-02 · T-404 桌面 MV3 本地回归
+
+复用仓库外已有 macOS arm64 Chromium `159.0.8154.34`，由真实 Daemon 以 `custom` 启动两个临时 Profile。矩阵使用自建的解包 MV3 扩展和同一签名 ID 的两个 CRX 版本。扩展数据和站点请求使用测试标记与回环地址。测试后清理了临时 Profile。
+
+Daemon 私有 IPC 新增 `stageProfileExtension`，接收 `profileId` 和 `source`。本地解包来源传 `{kind:"unpacked", path}`，CRX 来源传 `{kind:"crx", path, sha256?}`。结果的 `extension` 包含 `kind`、`path`、`version`、`extensionId` 和 `sha256`。签名包验证 CRX3 开发者签名、扩展 ID、Manifest V3、ZIP 路径和 SHA-256，以摘要命名后原子发布。解包文件复制到目标 Profile 的私有目录。返回路径交给 Chromium 原生安装或开发者加载。T-205 缓存接续时应先查询目标 Profile 的有效分配，再把 `ensure_crx_cached` 的路径和分配声明的 `sha256` 交给同一入口。分配的 `auto_update` 由宿主接入时执行。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cargo test --manifest-path desktop/daemon/Cargo.toml --locked --offline` | 10 项通过。覆盖签名篡改、摘要不符、包内路径、跨环境暂存拒绝、解包回滚、真实钥匙串和既有进程调度。Daemon 构建及 `cargo fmt --check` 同时通过。 |
+| `make test-desktop` | 类型检查、生产构建和 3 项现有协议测试通过。 |
+| `python3 -B -m unittest discover -s chromium-patches/tests -v` | 10 项补丁回归通过。 |
+| `python3 chromium-patches/tests/extensions_desktop.py --top 20` | 实测通过 `chrome://extensions`、开发者模式、按 Profile 解包运行、Web Store 页面加载、原生 Update 完成回调、DNR、Service Worker、Offscreen Documents。两边运行同一扩展 ID，交叉读写确认 `chrome.storage.local`、Cookie 和扩展源持久数据彼此独立。由预编译内核生成的 CRX3 经真实 IPC 校验了签名和摘要。完整命令退出 1，原生 CRX 安装授权及扩大权限后的更新需要 GUI 操作。本轮交互运行停在第一次取消步骤，已清理该轮临时进程。 |
+
+继续在 macOS 图形会话的终端执行 `python3 chromium-patches/tests/extensions_desktop.py --top 20 --interactive`。跟随脚本依次取消首次安装、确认同包安装、确认新增权限的 v2 更新。脚本检查安装状态、权限及另一 Profile 的可见性。T-205 已完成，私有包从云端分配到桌面安装的联调待执行。T-401 其余原生平台验收仍在进行，T-404 保持 `[/]`。
+
+## 2026-12-02 · T-206 桌面 C ABI 与所有权验证
+
+保持 ABI v1。新增打开、请求提交、取消和异步关闭入口，经同一 SDK 调用密码或验证码登录、获取及续期访问令牌、登出、书签、环境与扩展模块。打开时复制宿主回调表和配置，提交时复制 JSON 参数。结果和事件在回调期间借用，需保留时显式复制并通过 SDK 释放。安全库返回的非空凭据由宿主释放。关闭废止未完成的请求并等待所有已进入的回调返回。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd core-sdk && cargo check --workspace --all-targets --locked && cargo test --workspace --locked`、`make test-sdk` | 56 项 Rust 测试及 macOS arm64 真实 C 调用通过。回环 TLS 覆盖登录、续期轮换和吊销，C 调用覆盖书签提交、事件、错误码、显式取消、关闭排空和重开恢复。 |
+| `xcrun --sdk macosx clang ... -fsanitize=address -fno-omit-frame-pointer` 后以 `ffi-smoke-driver` 启动 C 测试 | 通过。配对断言确认宿主分配的凭据和 SDK 分配的结果分别由其所属分配器释放。 |
+| `CARGO_BUILD_TARGET=x86_64-pc-windows-gnullvm sh core-sdk/scripts/test-ffi.sh --build-only` | 配置 LLVM-MinGW 的 clang、llvm-ar 和 Rust 链接器后通过。生成 PE32+ DLL 与 C 测试程序并核对导入符号。 |
+
+当前验收机为 macOS，Windows MSVC/MinGW 原生运行待验。具备 Windows 开发机后，在 Visual Studio 开发者环境或配置好 MinGW 的环境中运行 `make test-sdk`，实测 C 回调、取消和所有权行为。T-206 保持 `[/]`，Windows 原生验收是 Phase 2 的下一步。
+
+## 2026-12-02 · T-207 移动绑定与目标库打包
+
+从同一锁定 SDK 生成 Kotlin 和 Swift 绑定。产物位于 `core-sdk/target/mobile`，包含 Android API 29+ 的 `android/jniLibs/arm64-v8a/libvanta_core.so`、iOS 16+ 的 `ios/VantaCore.xcframework` 及对应绑定源码。Android ELF 已核对 AArch64、UniFFI 导出与 16 KiB 加载对齐。XCFramework 包含 `aarch64-apple-ios` 与 `aarch64-apple-ios-sim` 静态库、头文件和模块声明，两个切片均通过 Swift 链接。
+
+`make bindings && sh core-sdk/scripts/package-mobile.sh --verify` 退出 0。验收使用 Android NDK r29 和 Xcode 27.2，通过 `VANTA_KOTLINC`、`VANTA_KOTLIN_CLASSPATH` 提供 Kotlin 编译器和 stdlib、协程及 JNA 依赖。Kotlin 在 macOS JVM 上通过 JNA 调用真实 SDK。Swift 绑定在 macOS 和已启动的 iOS 模拟器实跑通过，模拟器通过 `VANTA_IOS_SIMULATOR=booted` 选定。实测覆盖 SQLite 初始化、宿主回调、错误码和关停。Android 设备集成由 T-501 验收。
+
+
+## 2026-12-02 · T-303、T-304、T-305 桌面管理端前端交互与 Playwright 自动化验证
+
+在严格遵守 `style-src 'self'` CSP（零内联 `style`）、Porcelain 浅色 / Obsidian 深色视觉体系以及 `window.vanta` 现有宿主契约的前提下，完成桌面管理端 Phase 3 三项前端功能与自动化测试：
+
+- **T-303 环境编辑与启动交互**：新增 `desktop/src/profileMeta.ts` 负责非敏感元数据本地缓存回显（显式排除 `proxy.password`）与表单校验；完善 `Profiles.tsx`、`ProfileEditor.tsx` 和 `Templates.tsx`，支持本地环境创建/编辑/删除确认、内置与自定义模板一键套用/克隆/保存、`languages`/`timezone`/`webrtc_policy`/`user_agent`/`font_families` 与代理（含 `proxy_only` 必配代理、拒绝带账密 SOCKS5）校验、启停进程 PID 与冷启动耗时展示，以及单行启动失败重试与 Daemon 断连重连恢复。
+- **T-304 实时书签状态与首次合并选择**：完善 `SyncStatus.tsx`、`Bookmarks.tsx`、`Account.tsx` 与 `App.tsx`，展示四态（`synced`/`syncing`/`offline_pending`/`failed`）、最近同步时间、待上传计数与「立即同步 / 重试同步」；实现首次登录书签冲突选择弹窗（「合并到账号书签」vs「以云端覆盖本地」，选择完成或同步成功前不替换本地书签树）以及退出登录时「清除本地账号书签和待同步操作」与待上传计数的联动提示。
+- **T-305 管理端插件库**：完善 `Extensions.tsx`，实现私有 `.crx` 上传表单弹窗（扩展名与版本/SHA-256 校验）、Chrome Web Store URL / 32 位 ID 收藏弹窗、账号全局 vs 指定环境多选分配及范围重配、启用与自动升级开关，以及未登录或 `unauthorized` 授权失败的可见错误提示。
+
+| 本机实测命令 | 结果 |
+| --- | --- |
+| `cd desktop && pnpm typecheck && pnpm build && pnpm test && node --test electron/tests/process.test.cjs` | 全部通过。TypeScript 双目标类型检查与 Vite 生产构建通过，原协议测试 3/3、Electron 进程/运行时测试 4/4 通过。 |
+| `cd desktop && pnpm exec playwright test tests/profiles.spec.ts tests/bookmark-status.spec.ts tests/extensions.spec.ts` | 6/6 通过（6.4s），直接加载生产 `desktop/dist` 并在真实 CSP 约束下以可注入 `window.vanta` 验证 T-303 / T-304 / T-305 完整交互与零 CSP 报错。 |
+
+**遗留与待接线 IPC**：因 T-301 云端账号/环境/书签/扩展的真实 Daemon IPC 尚未全部接线，T-303、T-304、T-305 按协议保持 `[/]`。待 T-301 补齐以下真实 IPC 并完成端到端联调后可收口：
+1. T-303：云端环境与模板 CRUD 同步 IPC（本地 `setProfileRuntime`/`startProfile`/`stopProfile`/`profileStatus` 已接真实契约）。
+2. T-304：首次登录书签选择提交（`resolveInitialBookmarks`）、书签树本地投影查询及实时同步状态推送事件。
+3. T-305：私有 `.crx` 上传、商店收藏、分配策略持久化及 Daemon `stageProfileExtension` 联调 IPC。
+
+## 2026-12-02 · T-601 iOS 绑定、自建登录与 Keychain
+
+Vanta 工程的部署目标为 iOS 16.0。应用直接编译 T-207 生成的 Swift 绑定，Xcode 按目标平台链接 XCFramework 的设备或 ARM64 模拟器切片。应用以受信 HTTPS 源打开 Rust SDK，转交密码或验证码登录、退出和前后台状态。SQLite 按服务源分目录。设备标识及 SDK 凭据由 系统 Keychain 持久化为仅本机、首次解锁后可用的项目。网络变化和 SDK 事件按到达顺序交给主线程，吊销事件结束当前登录视图。按本轮指定顺序先推进 iOS，T-504 对应的跨端联调另行验收。[Apple Keychain 项目保护](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly)
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd mobile/ios && xcodebuild test -scheme Vanta -destination 'platform=iOS Simulator,name=iPhone 17'` | 本机可用 iOS 27.2 模拟器为 iPhone 17。串行运行并将 DerivedData 与结果包放在临时目录，完整套件 12/12 通过。BindingTests 6/6，覆盖真实 Keychain 替换、清理和隔离、会话恢复、凭据丢失与中断轮换触发的吊销状态、离线登出、前后台与网络状态交接。合成凭据字节未出现在 SQLite 文件中。 |
+| `cd mobile/ios && xcodebuild build -scheme Vanta -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO` | 通过。检查应用为 ARM64 Mach-O 且部署下限为 iOS 16.0。设备验收限于未签名构建和链接。 |
+
+## 2026-12-02 · T-602 WebKit 容器与环境代理
+
+iOS 17+ 使用由服务源、账号和环境 UUID 派生的命名持久 WebKit 数据存储。宿主从授权环境运行时配置取得代理，按容器配置 HTTP CONNECT、TLS CONNECT 或 SOCKSv5，并禁用代理失败后的直连回退。iOS 16 使用独立临时容器，界面提示数据保留与代理能力边界，需要代理的环境会拒绝打开。[Apple WebKit 数据存储](https://developer.apple.com/documentation/webkit/wkwebsitedatastore)
+
+`cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/IsolationTests -destination 'platform=iOS Simulator,name=iPhone 17'` 串行实跑 6/6 通过。两个真实 WKWebView 在同一回环站点切换及重建，验证 Cookie、HTTP Cookie 请求头和 localStorage 相互隔离。两个回环代理分别收到各自环境的 CONNECT。临时隔离和拒绝代理路径通过同一模拟器上的临时策略覆盖，iOS 16 系统运行留待有对应运行时的验收环境。
+
+下一项可领取 **T-604 预留可选云端串流适配器**。T-603 的双向书签联调还依赖 T-403。
+
+## 2026-12-02 · T-604 可选云端串流适配器
+
+本地 WebKit 为默认模式。用户显式启用后，适配器按服务源、账号、登录会话及环境校验短期串流授权，将 WebRTC 会话的连接、终止与释放交给注入的原生传输。切换账号或环境、吊销或关闭时废止旧连接。串流不可用时继续本地浏览。Chrome 扩展和深度指纹能力只在远端会话建立后发布。当前应用未配置远端服务，部署可通过适配接口接入会话传输。
+
+`cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/CloudStreamTests -destination 'platform=iOS Simulator,name=iPhone 17'` 通过。9 项测试覆盖默认关闭、未配置服务、隔离的会话授权、吊销、降级、重试及关闭或切换账号时的连接竞态。模拟器为 iOS 27.2，测试串行运行，DerivedData 位于临时目录。
+
+## 2026-12-02 · T-603 iOS 本地书签与双客户端收敛
+
+书签栏与管理面板按永久根类型映射「书签栏」及「其他书签」。宿主通过 Swift UniFFI 读写 Rust SDK 的 SQLite 投影与 Outbox，环境切换重新绑定作用域。退出登录保留未上传的本地操作，同账号重新登录后可继续同步。30 天历史归档下界触发的 410 由 SDK 全量补拉并重放未确认编辑。手动指定历史版本的恢复仍依赖 SDK 暴露服务端历史及恢复接口。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd mobile/ios && xcodebuild test -scheme Vanta -only-testing:VantaTests/BookmarkTests -destination 'platform=iOS Simulator,name=iPhone 17'` | 双客户端契约场景通过。两份独立 SQLite 与两个实际 SDK 句柄连接回环 TLS 的同步契约夹具。离线阶段通过原生书签模型提交，验证离线重开仍有队列、409 后换批次重放、410 后从零全拉。两端最终树和水位一致，待传数为零。 |
+| `cd server && go test -mod=readonly -tags=integration -count=1 -v ./internal/bookmark/repo -run '^(TestFirstPullCreatesExactlyTwoRootsPerOwnedScope\|TestPushConcurrentReplayAndLWWAfterRebase\|TestArchivePrunesOldImagesAndAdvancesOnlySafeTombstones\|TestHistoryRestoresAnExactSubtreeAtItsCurrentPosition)$'` | 使用随机回环端口的独立临时 PostgreSQL 16，4/4 通过，验证真实 Go 服务的双根、并发重放、归档下界与历史子树恢复。 |
+| `cd mobile/ios && xcodebuild test -scheme Vanta -destination 'platform=iOS Simulator,name=iPhone 17'` | 最终代码全量 22/22 通过，其中此前绑定和 WebKit 回归 12/12、串流 9/9、双客户端场景 1/1。 |
+| `cd mobile/ios && xcodebuild build -scheme Vanta -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO` | 真机 ARM64 未签名构建与 SDK 链接通过。 |
+
+T-403 仍为 `[/]`，因此 T-603 保持 `[/]`。T-403 完成且定制 Chromium 与 Daemon 的书签桥可用后，用 iOS 与桌面连接同一受信 HTTPS Go 测试服务并登录同一测试账号。验证两个永久根、各端断网编辑、冲突重放与归档恢复，比较树及水位后收口 T-603。T-605 依赖 T-603 的验收。
+
+## 2026-12-02 · T-403 桌面书签观察与远程应用
+
+Chromium 在 Browser UI sequence 为每个常规 Profile 的 BookmarkModel 挂接观察者。Daemon 按授权环境的同步模式绑定空间，通过启动时认证的私有管道传输原生 UUID、父节点和排序锚点。Rust SDK 负责持久 Outbox、防抖、合并和 WSS 补拉。原生端映射书签栏及其他书签两根，在本地操作得到持久化确认后批量应用投影。每模型的 `ScopedRemoteUpdateGuard` 同时保护远端应用与本地扇出。Daemon 将桥接绑定到账号会话，旧代数的消息无法提交到新账号。首次同步需要决策时，宿主可通过受鉴权的 `resolveBookmarkImport` 提交 `merge` 或 `replace_with_cloud`。
+
+书签栏默认值兼顾 Chromium 原生快捷键及用户保存的显隐选择。头像区域提供已同步、同步中、离线待同步和异常四态。普通状态对辅助功能可读，异常徽标可点击或从键盘触发重试。回归脚本只在临时测试 Profile 的回环调试端口使用 Chromium Views 的原生事件接口模拟点击。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| 在固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 执行 `gn gen out/vanta-macos-arm64 --fail-on-unused-args` 和 `autoninja -C out/vanta-macos-arm64 chrome` | GN 生成 37,469 个目标。最终增量编译通过，用时 2 分 30.61 秒。产物为现有 `src/out/vanta-macos-arm64/Chromium.app`，版本 `159.0.8154.34`，Mach-O arm64。已核对固定提交的 blob 摘要及热构建树暂存差异与仓库 11 个补丁一致。 |
+| `cargo test --manifest-path desktop/daemon/Cargo.toml --locked --offline`、`cargo build --manifest-path desktop/daemon/Cargo.toml --release --locked --offline` | 13 项测试通过，release 构建通过。覆盖账号与空间归属、根映射、排序间隙耗尽、IPC、钥匙串和进程生命周期。 |
+| `python3 chromium-patches/tests/bookmark_bridge.py --nodes 5000` | 最终退出码 0。两个独立 `custom` Chromium 连接真实 Go API、PostgreSQL 16 和 Redis 7，均载入 5,000 个普通节点和两个永久根。从发起本地批次到另一设备应用更新、移动和批量删除用时 **1.246 秒**，两边的整树顺序及内容一致。初始 Debug Daemon 对照为 3.627 秒，正式计时使用 release。四态徽标、原生点击重试、默认书签栏及双向快捷键切换通过。远端应用后水位保持稳定。同一 Daemon 的第二个 Profile 在 API 断开时收到本地扇出，重连后只提交一次。 |
+| `python3 -m unittest discover -s chromium-patches/tests -v`、`make test-patches` | 10/10 通过。 |
+| `VANTA_TEST_AVATAR=0 node --test --test-concurrency=1 chromium-patches/tests/account_network.cjs desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs` | 最终内核 3/3 通过。Google 账号网络观测、独立代理和回收、Electron 启停及首次引导、账号页、设置页事件均通过。两窗口可见耗时 433 / 538 毫秒。 |
+
+按既有协议保留 T-403 `[/]`，下一步在 macOS x64 与 Windows x64/arm64 原生构建机接续编译和桌面验收。本机仅复用原 `out/vanta-macos-arm64` 热构建树。已复查临时测试容器与 Profile 清理结果。
+
+## 2026-12-02 · T-501 Android Gradle 工程与宿主控制层
+
+Gradle 9.3.1 Wrapper、JDK 17 和 Android SDK 36 已在 macOS arm64 构建。工程直接编译 T-207 的 Kotlin UniFFI 文件并打包 ARM64 SDK 和 Android JNA。应用最低 API 29，目标 API 36。CoreHost 通过 SDK 转发密码和验证码登录、退出与会话恢复。系统凭据使用 Android Keystore 的 AES-GCM 密钥，带随机 IV，按 SDK 凭据键绑定认证数据并原子替换应用私有非备份目录中的密文。环境目录按服务源、账号及环境隔离，代理凭据随当前环境的内存配置交给单窗口接口。换环境、吊销或断开时使旧绑定失效。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cd mobile/android && ./gradlew --offline --no-daemon --max-workers=4 testDebugUnitTest assembleDebug` | 通过。CoreHostTest 9/9，验证密码和验证码调用、HTTPS 配置、稳定设备标识、目录与代理隔离、迟到结果、吊销、关闭取消、后台初始化和生命周期顺序。AndroidCredentialsTest 6/6，使用 JVM JCA 测试密文、删除、并发替换、篡改、复制到另一作用域及密钥丢失。合计 23/23。 |
+| `aapt2 dump xmltree app/build/outputs/apk/debug/app-debug.apk --file AndroidManifest.xml`、`zipinfo -1 app/build/outputs/apk/debug/app-debug.apk`、`zipalign -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk` | 核对最低 API 29、目标 API 36，仅打包 ARM64 的 `libvanta_core.so` 与 `libjnidispatch.so`，16 KiB ZIP 对齐检查通过。 |
+| `adb devices -l` | 本机没有已连接的 Android 真机。 |
+
+T-501 保持 `[/]`。Linux 构建机提供应用三层补丁队列的 Chromium for Android ARM64 产物后，接入原生 Profile 目录和代理桥。用 Android 10+ ARM64 设备跑 `./gradlew assembleDebug connectedDebugAndroidTest`，实测 SDK JNI 加载、系统 Keystore、会话恢复及真实 Chromium 环境切换后再验收。
+
+## 2026-12-02 · T-504 Android 书签栏与补偿控制层
+
+顶部书签条与管理面板映射书签栏和其他书签，只对普通节点允许编辑。按 rank 与 UUID 排列子节点。原生面板跟随当前 SDK 投影和待上传计数，编辑交由 SDK 持久 Outbox，支持立即同步和失败重试。前后台及网络变化先交给 SDK，由 SDK 断开 WSS 或恢复连接后补拉。已有投影从 SQLite 更新，首次缺少永久根时发起初始补拉。过期环境代数会丢弃未生效的回调和 UI 更新。
+
+同一次 Gradle 构建中 BookmarkBarTest 8/8 通过。JVM 用例覆盖双永久根、稳定排序、离线提交、待上传状态、前台补偿交接和首次补拉、手动同步重入及旧代数丢弃。T-504 保持 `[/]`。下一步先完成 T-501 的 Linux 原生构建和设备验收。待 T-403 的桌面桥及 T-503 的移动原生接线可用，在 Android 10+ 真机与定制桌面 Chromium 登录同一测试账号，通过原生 BookmarkModel 实测断网编辑、前台补偿和双向树与水位收敛，核对 2 秒指标。
+
+## 2026-12-02 · T-301 完整云端与 SDK 接线
+
+Daemon 直接链接 Core SDK。登录、续期、吊销、离线退出和书签状态机复用 SDK，macOS 通过 Keychain 持久化会话，Windows 继续使用现有 DPAPI 入口。Daemon 每 10 秒检查配置服务的 HTTPS `/healthz`，状态变化通知 SDK。离线退出立即撤掉本机登录态，待吊销的凭据加密留在系统凭据库，恢复连接后完成服务端吊销并删除。在线退出可通过 `clearLocalData` 清除 SDK 内该账号的书签和待传数据。
+
+`VANTA_API_BASE_URL` 接受 HTTPS 源或其 `/api/v1` 地址，优先于兼容变量 `VANTA_API_ORIGIN`，默认 `https://localhost:8443`。自签测试服务使用 `VANTA_API_CA_CERT` 指定 PEM 根证书。Electron 使用原有的私有 IPC 握手，云端账号取自 Daemon 当前会话。代理凭据只在云端保存请求和授权内核运行配置中传递。读取环境只返回 `hasProxy`。已启动或暂存云端扩展的本地环境记录账号归属，其他账号和退出后的本地启动不能重新打开该环境。旧的本地环境和 `setProfileRuntime` 行为兼容，显式保存的本地运行设置优先用于下次启动。云端 v1 的文字 `user_agent` 和本地结构化 `ProfilePreferences.user_agent` 使用各自的契约，本轮未扩大 Chromium 内核能力。
+
+### window.vanta 契约
+
+读写有返回值的方法返回 `{ ok: true, state, data }`。无负载命令沿用 `{ ok: true, state }`。错误沿用 `{ ok: false, error }`，可取 `unauthorized`、`invalid_argument`、`unavailable` 或 `sync_failed`。
+
+| 范围 | 方法与返回值 |
+| --- | --- |
+| 账号 | `login({method:"password", account, password})`、`requestOtp(target)`、`login({method:"otp", target, code})`、`logout(clearLocalData)`。续期在宿主内部完成。`onAuthStateChanged(listener)` 提供 `{account, authStatus}`，状态为 `active`、`signed_out` 或 `revoked`。 |
+| 环境 | `listProfiles()` 返回由 `id`、`name`、`bookmarkMode` 组成的摘要数组。`saveProfile({id?,name,bookmarkMode,fingerprint,proxy})` 返回同结构摘要，传 `id` 更新，`proxy:null` 显式移除代理。`getProfile(id)` 返回摘要、`fingerprint`、`hasProxy` 和 `updatedAt`。`deleteProfile(id)` 删除云端记录并停止对应进程。`startProfile`、`stopProfile`、`profileStatus` 与 `setProfileRuntime` 签名沿用旧版。 |
+| 模板 | `listProfileTemplates()`、`saveProfileTemplate({name,fingerprint})` 返回含 `id`、`name`、`fingerprint` 和 `createdAt` 的模板。`generateProfile(platform, templateId?)` 返回 v1 云配置。模板服务提供列表和创建，更新可另存新模板。 |
+| 书签 | `getBookmarkTree(profileId?)` 返回 SDK 本地树中的存活节点，每行有 `id`、`parentId`、`rootKind`、`nodeType`、`title`、`url` 和 `rankKey`。`syncNow(profileId?)` 发起补拉。`resolveInitialBookmarks("merge" \| "overwrite", profileId?)` 确认首次导入。省略环境或选账号共享环境时用全零 UUID 的账号空间，独立环境使用配置 ID。 |
+| 书签状态 | `onSyncStatusChanged(listener)` 接收 `{scopeId,state,awaitingInitialChoice?,revision?}`。状态含 `phase`、`pending`、`lastSuccessMs`。首次待决策仍沿用四态中的 `syncing`，由 `awaitingInitialChoice:true` 驱动弹窗。两种状态订阅均返回取消函数。 |
+| 扩展库 | `listExtensionPackages()`、`uploadExtension()`、`favoriteExtension(crxId)` 返回 `{crxId,version,sha256}` 元数据或数组。上传打开 Electron 原生 CRX 选择器并校验文件，取消时返回 `invalid_argument`。 |
+| 分配与暂存 | `listExtensions()` 读取账号分配及停用状态，`listExtensions(profileId)` 读取该环境最终生效的启用项。`saveExtensionAssignment({id?,crxId,version,scope,targetProfileId,enabled,autoUpdate})` 创建或更新分配。全局用 `scope:"global",targetProfileId:null`，覆盖用 `scope:"profile",targetProfileId:profileId`。停用的覆盖可以屏蔽全局项。`deleteExtensionAssignment(id)` 取消分配。`stageProfileExtension(profileId,assignmentId)` 校验生效分配，从 SDK 下载并验包后返回 `{kind,version,extensionId,sha256}`，暂存路径和签名地址保留在宿主。 |
+
+下面是 T-303、T-304、T-305 可直接使用的调用示例。
+
+```ts
+const api = window.vanta;
+const fingerprint = { schema_version: 1, platform: "macos", languages: ["zh-CN"] } as const;
+const saved = await api.saveProfile({
+  name: "示例环境", bookmarkMode: "profile_isolated",
+  fingerprint: { ...fingerprint, languages: [...fingerprint.languages] }, proxy: null,
+});
+if (saved.ok) {
+  const profileId = saved.data.id;
+  const details = await api.getProfile(profileId);
+  const unsubscribe = api.onSyncStatusChanged(event => {
+    if (event.scopeId === profileId && event.awaitingInitialChoice) showImportDialog();
+  });
+  // 用户确认后调用，页面卸载时调用 unsubscribe()。
+  const result = await api.resolveInitialBookmarks("merge", profileId);
+  if (result.ok) {
+    const tree = await api.getBookmarkTree(profileId);
+  }
+  const pkg = await api.uploadExtension();
+  if (pkg.ok) {
+    const assignment = await api.saveExtensionAssignment({
+      crxId: pkg.data.crxId, version: pkg.data.version,
+      scope: "profile", targetProfileId: profileId, enabled: true, autoUpdate: false,
+    });
+    if (assignment.ok) await api.stageProfileExtension(profileId, assignment.data.id);
+  }
+}
+```
+
+### macOS 实测
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check` | 通过。 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml` | 21/21 通过。使用独立可写 Cargo 缓存，复用仓库锁文件。 |
+| `make test-desktop` | TypeScript、Vite 生产构建与现有协议 3/3 均通过。 |
+| `cd desktop && node --test electron/tests/process.test.cjs` | 9/9 通过，覆盖预加载签名、可信主窗口、登录切换时的在途调用、本地进程旧协议及渲染侧脱敏。 |
+| `python3 -u desktop/daemon/tests/cloud_integration.py --daemon <cargo-target>/debug/vanta-daemon` | 通过。真实 Go API、PostgreSQL 16、Redis 7、macOS Keychain 和编译后的 Electron 传输。验证密码与 OTP、自动轮换、WSS 吊销及漏通知补拉、离线退出重连后吊销、退出清理、环境及模板、首次合并和覆盖、跨账号拒绝、签名 CRX 上传与按环境暂存。通过真实发出的令牌比对验证日志脱敏。短信/邮件传输、S3 与 KMS 使用回环测试提供器，书签首次导入使用私有管道内核测试进程。临时容器已清理。 |
+
+T-301 保持 `[/]`。Windows 原生机需复跑当版 Daemon 与 Electron 测试，验证当前 SID 可访问管道、另一 SID 被拒绝、DPAPI 凭据读写及同一账号链路。T-206 的 Windows 原生 C ABI 验收仍是计划依赖。前端联调接续 T-303、T-304、T-305，原计划状态继续由各任务维护。
+
+## 2026-12-02 · T-303 / T-304 / T-305 前端接入 T-301 云端受限 IPC
+
+在 `desktop/src/` 完成 T-301 新增受限 IPC 的前端接线（保持 `style-src 'self'` 零内联样式及离线模式向后兼容）：
+- `desktop/src/ipc.ts`：新增 `invokeData`、`subscribeAuthState`、`subscribeSyncStatus` 及云端环境、书签树、扩展契约类型导出。
+- `desktop/src/App.tsx`：接入 `onAuthStateChanged`（处理会话吊销/退出）与 `onSyncStatusChanged`（驱动实时同步状态与 `awaitingInitialChoice` 首次合并弹窗）；云端环境增删改同步调用 `saveProfile` / `deleteProfile`；首次合并与书签刷新调用 `resolveInitialBookmarks` / `getBookmarkTree` / `syncNow(profileId)`。
+- `desktop/src/pages/Bookmarks.tsx`：支持直接渲染 SDK `getBookmarkTree` 返回的实时节点投影并按空间切换刷新。
+- `desktop/src/pages/Extensions.tsx`：接入 `favoriteExtension`、`saveExtensionAssignment`、`deleteExtensionAssignment` 云端持久化调用。
+- 实测：`tsc`（渲染与 Electron 双目标）、`vite build`（455 ms）、协议与 IPC 测试 **12/12**、Playwright 生产包端到端测试 **6/6** 全部通过。因 T-301 仍待 Windows 原生验收，T-303、T-304、T-305 继续保持 `[/]`。
+
+## 2026-12-02 · T-603 iOS ↔ 定制 Chromium 联调 / T-605 iOS 发行预检
+
+- T-603 新增 `mobile/ios/tests/bookmark_desktop.py` 和模拟器联调用例。以真实 Go API、PostgreSQL 16、Redis 7、macOS arm64 定制 Chromium 及现成 Daemon，连接运行 iOS 27.2 的 iPhone 17 模拟器。脚本使用一次性账号、TLS 根证书、数据库和浏览器 Profile，并在结束后清理。
+- `python3 -B mobile/ios/tests/bookmark_desktop.py` 通过。最终复验指定 `--destination 'platform=iOS Simulator,name=iPhone 17'` 并复用临时 Go/Xcode 缓存。脚本内运行完整 `xcodebuild test -scheme Vanta -destination 'platform=iOS Simulator,name=iPhone 17' -parallel-testing-enabled NO`，共 23/23 通过，包括真实跨端用例和双 SDK 客户端的 30 天归档后的快照恢复契约用例。
+- 初始 5,000 个普通节点和两个永久根映射一致，水位为 21。桌面原生书签栏写入到 iOS 被动补拉用时 1.150 秒，iOS 本地保存到桌面原生「其他书签」用时 0.339 秒。Go 停止期间，两端在水位 23 对同一节点各持久化一条操作，iOS 重开 SDK 后仍保留离线改名。Go 恢复后，桌面跨根移动先提交，iOS 触发一次 HTTP 409 后补拉并重放改名。两端 Outbox 清零，Go、iOS 和 Chromium 的有序书签树一致，最终均为 5,002 个普通节点加两个永久根，持久水位均为 25。
+- T-603 按本轮 iOS 模拟器与 macOS arm64 定制 Chromium 实测标为 `[x]`。Android 真机双向验收接续 T-504，需具备定制 Chromium for Android 构建和 Android 10+ 设备。
+- T-605 新增 `mobile/ios/release/verify.sh`，校验 Release 归档的 Mach-O 平台、架构、最低系统版本、Info.plist、ATS、AppIcon 和隐私清单。签名模式检查 Apple Distribution 证书、签名及 Entitlements 并导出 IPA，TestFlight 预检模式通过 `altool --validate-app` 验证 IPA。
+- `sh mobile/ios/release/verify.sh` 退出 0。无签名真机归档通过结构检查，产物为 iOS arm64、Xcode iPhoneOS 27.2 SDK、最低 iOS 16.0、版本 0.1.0／构建号 1。`sh -n` 及工程、Info.plist、隐私清单的 `plutil -lint` 均通过。
+- `sh mobile/ios/release/verify.sh --signed` 和 `sh mobile/ios/release/verify.sh --testflight` 均在签名前置检查退出 1。本机可用代码签名身份为 0，未配置 App Store 发行描述文件和 App Store Connect API 凭据。T-605 保持 `[/]`。恢复时安装带私钥的 Apple Distribution 证书和匹配的 App Store Provisioning Profile，配置团队与 App Store Connect 应用记录及有权限的 API 密钥，复跑两种模式。发行验收还需确认静态链接 SQLite 的 `statfs`／`fstatfs` 所对应的隐私申报和加密出口信息，并单独记录本地 WebKit 版本的审核结果。下一项继续 T-605 的签名与分发验收。
+
+## 2026-12-02 · T-405 桌面短时压测和诊断 / T-406 签名预检 / T-407 更新回退演练
+
+- T-405 在 macOS arm64 上复用已构建的 arm64 定制 Chromium、release Daemon 和隔离的 Go／PostgreSQL 16／Redis 7。实跑 `python3 -B desktop/tests/soak.py --windows 10 --minutes 1`，附加 `--go-cache` 复用临时 Go 缓存，退出 0。启动最多重叠 3 个握手，1 个握手超时后重试成功，17.592 秒内 10 窗口全部就绪，成功握手耗时 2.598–4.452 秒。
+- 61.4 秒内 5 轮巡检各通过 10/10 窗口，覆盖实际 Daemon 登录会话、环境指纹及 Cookie／本地存储隔离、回环导航、MV3 Worker／Offscreen／DNR、原生书签改名及跨根移动和真实 Go 收执。初次样本也是峰值，124 个进程、RSS 合计 14,312.6 MiB、3,390 个文件描述符。最终样本为 101 个进程、RSS 合计 5,907.7 MiB、3,003 个文件描述符。五轮的文件描述符采样覆盖率均为 100%，RSS 合计包含共享页的重复计数。显式关窗及关闭 Daemon 父通道后，10 个 Chromium 进程组和脱离组的辅助进程全部回收。
+- 严格 10 路同时冷启动的一轮诊断仅 3/10 就绪，7 路触发握手时限；本机短测采用限流和有界重试。T-405 保持 `[/]`。恢复长测用 `python3 -B desktop/tests/soak.py --windows 10 --hours 24`，持续独占 GUI 会话并保留巡检和资源观测结果。检查冷启容量可加 `--launch-parallelism 10 --launch-attempts 1`。
+- `python3 chromium-patches/tests/crashpad.py` 退出 0。通过定制 Chromium 的受控渲染进程崩溃取得真实 macOS arm64 Crashpad 报告，确认主浏览器存活且上传关闭。导出的 ZIP 只有类型化摘要，包含两份可读报告的统计，过滤两份无效输入；原始转储及明文／UTF-16 的站点 URL、代理密码、Access／Refresh／认证 Token 均未进入导出。设置页的诊断导出入口仍待接线。
+- T-406 的 `python3 chromium-patches/release/verify.py --preflight --arch arm64` 通过。原生 Chromium 159.0.8154.34 支持最低 macOS 13.0，检查了 16 个 Mach-O 代码组件。临时交叉编译的 Windows x64／arm64 PE32+ EXE 与 DLL 通过结构预检，错误架构和截断文件均被拒绝。`python3 chromium-patches/release/verify.py --signed` 退出 1 并拒绝链接器 ad hoc 签名，`python3 chromium-patches/release/sign.py --check-credentials` 退出 1 并明确报告缺少有效 Developer ID Application 身份。
+- T-406 保持 `[/]`。macOS 发布机需从发布密钥库安装实际证书和私钥，提供 `VANTA_MAC_IDENTITY`、`VANTA_MAC_TEAM_ID` 和 `VANTA_NOTARY_PROFILE`，签名脚本用 `--artifact <app> --output <新目录>` 生成发布副本，再跑 `verify.py --signed --artifact <签名App>`。Windows 发布机需原生 Windows SDK SignTool、带私钥的代码签名证书或硬件密钥、`VANTA_WINDOWS_CERT_SHA1` 和 RFC 3161 服务 `VANTA_WINDOWS_TIMESTAMP_URL`，完成 Authenticode 原生验收。
+- T-407 的 `python3 chromium-patches/release/update_test.py --roundtrip` 退出 0。从固定 Chromium 提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 的真实 Git 对象，在临时对象库和索引重放 11 个补丁。用同一已编译内核构造候选资源差异，暂存并应用 4,418 字节的文件级差分包，校验新增、替换、删除和候选树内容。切换灰度组时稳定组继续使用原构建。候选与回退均保留原生书签栏偏好、SQLite 水位及未发书签操作，Go 恢复后恰好提交一次。
+- T-407 保持 `[/]`。本轮使用本机资源差分候选。取得通过 T-406 的季度 Stable 发布候选后，使用 `--candidate-app <候选App> --candidate-revision <实际上游提交>` 补做真实候选重放与灰度回退。下一项先安排 T-405 的 24 小时验收。
+- `make check` 独立复跑退出 0。Compose、SQL/OpenAPI 契约、Go vet 与测试、Rust 工作区检查与测试、C ABI、桌面 TypeScript／生产构建及协议测试、补丁验证全部通过。首轮与实机压力测试时段重叠，SDK 的 5,000 节点用例报回环 HTTP 对端停止；实机测试退出后的独立复跑通过。
+
+## 2026-12-02 · 提交前复核
+
+Chromium 验收和发布预检可通过 `CHROMIUM_SRC` 指定本地源码树。浏览器和发布产物仍可通过各脚本的命令行参数指定。Playwright 产物、发布凭据和安装包由 Git 忽略，SDK 的签名 CRX 测试样本仍纳入版本控制。
+
+`make check`、`make test-db`、`make bindings`、Daemon 锁定依赖测试、Electron 进程测试和 Playwright 桌面端到端测试均通过。macOS arm64 Chromium 结构预检和 iOS 未签名归档通过。Android 离线缓存缺少依赖，联网补齐后 `./gradlew testDebugUnitTest assembleDebug` 成功，核对已有的 23 项通过结果和调试 APK。续接 T-405 的 24 小时验收，T-501 和 T-605 保留原生验收待办。

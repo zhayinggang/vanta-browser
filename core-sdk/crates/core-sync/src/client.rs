@@ -1,10 +1,13 @@
 use crate::{
-    auth::{Auth, LoginMethod, SessionKey},
+    auth::{Auth, LoginMethod},
     bookmark::uuid,
+    extensions::Extensions,
+    lifecycle::{AppState, Binding, Lifecycle},
     modules::*,
+    profile::Profiles,
     store::BookmarkStore,
     sync::BookmarkSync,
-    transport::https_client,
+    transport::{https_client, AccountTransport},
     types::*,
     SdkError,
 };
@@ -13,10 +16,10 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, sync::watch};
 use uuid::Uuid;
 
-fn runtime() -> Result<&'static Runtime, SdkError> {
+pub(crate) fn runtime() -> Result<&'static Runtime, SdkError> {
     static RUNTIME: OnceLock<Result<Runtime, SdkError>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -34,7 +37,10 @@ fn runtime() -> Result<&'static Runtime, SdkError> {
 struct ClientState {
     bookmarks: Arc<BookmarkSync>,
     auth: Auth,
-    foreground: bool,
+    lifecycle: Lifecycle,
+    cloud: AccountTransport,
+    profiles: Arc<Profiles>,
+    extensions: Arc<Extensions>,
 }
 #[derive(uniffi::Object)]
 pub struct CoreClient {
@@ -86,6 +92,7 @@ async fn open(
     }
     runtime()?
         .spawn(async move {
+            let database = path.clone();
             let (store, online) = tokio::task::spawn_blocking(move || {
                 Ok::<_, SdkError>((BookmarkStore::open(&path)?, network.is_online()))
             })
@@ -103,13 +110,32 @@ async fn open(
                 online,
             )
             .await?;
-            let bookmarks =
-                BookmarkSync::new(auth.clone(), store, listener, client, &origin, online)?;
-            bookmarks.resume(false);
+            let (app, subscription) = watch::channel(AppState::new(online));
+            let cloud = AccountTransport::new(
+                auth.clone(),
+                subscription.clone(),
+                client.clone(),
+                origin.clone(),
+            );
+            let profiles = Arc::new(Profiles::new(cloud.clone(), store.clone()));
+            let extensions = Arc::new(Extensions::new(cloud.clone(), store.clone(), database));
+            let bookmarks = BookmarkSync::new(
+                auth.clone(),
+                store,
+                listener,
+                client.clone(),
+                &origin,
+                subscription,
+            )?;
+            let lifecycle =
+                Lifecycle::start(app, auth.clone(), bookmarks.clone(), client, &origin)?;
             let state = ClientState {
                 bookmarks,
                 auth,
-                foreground: true,
+                lifecycle,
+                cloud,
+                profiles,
+                extensions,
             };
             Ok(Arc::new(CoreClient {
                 state: Mutex::new(Some(state)),
@@ -147,12 +173,12 @@ impl CoreClient {
     async fn bookmark_job<T, F, Fut>(&self, scope: String, job: F) -> Result<T, SdkError>
     where
         T: Send + 'static,
-        F: FnOnce(Arc<BookmarkSync>, SessionKey, Uuid) -> Fut + Send + 'static,
+        F: FnOnce(Arc<BookmarkSync>, Binding, Uuid) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, SdkError>> + Send + 'static,
     {
         let bookmarks = self.with_state(|state| state.bookmarks.clone())?;
         let scope = uuid(&scope)?;
-        let session = bookmarks.session().await?;
+        let session = bookmarks.bind(scope).await?;
         runtime()?
             .spawn(async move { job(bookmarks, session, scope).await })
             .await
@@ -174,40 +200,62 @@ impl CoreClient {
         let mut state = self.state.lock().map_err(|_| SdkError::Internal)?;
         Ok(f(state.as_mut().ok_or(SdkError::Closed)?))
     }
-    // Remote modules are wired in Phase 2. Never acknowledge an unpersisted operation.
-    fn pending_module<T>(&self) -> Result<T, SdkError> {
-        self.with_state(|_| ())?;
-        Err(SdkError::NotReady)
+    async fn account_job<T, M, F, Fut>(
+        &self,
+        module: impl FnOnce(&ClientState) -> Arc<M>,
+        job: F,
+    ) -> Result<T, SdkError>
+    where
+        T: Send + 'static,
+        M: Send + Sync + 'static,
+        F: FnOnce(Arc<M>, Binding) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, SdkError>> + Send + 'static,
+    {
+        let (api, module) = self.with_state(|state| (state.cloud.clone(), module(state)))?;
+        let binding = api.bind().await?;
+        runtime()?
+            .spawn(async move {
+                let result = job(module, binding).await?;
+                api.check(binding)?;
+                Ok(result)
+            })
+            .await
+            .map_err(|_| SdkError::Internal)?
     }
 }
 
 #[async_trait::async_trait]
 impl SdkLifecycle for CoreClient {
     fn set_app_foreground(&self, foreground: bool) -> Result<(), SdkError> {
-        self.with_state(|s| s.foreground = foreground)
+        self.with_state(|state| state.lifecycle.foreground(foreground))
     }
     fn notify_network_changed(&self, online: bool) -> Result<(), SdkError> {
-        let (auth, bookmarks) =
-            self.with_state(|state| (state.auth.clone(), state.bookmarks.clone()))?;
-        auth.notify_network_changed(online)?;
-        bookmarks.notify_network_changed(online);
-        Ok(())
+        self.with_state(|state| {
+            state.auth.notify_network_changed(online)?;
+            state.lifecycle.network(online);
+            Ok(())
+        })?
+    }
+    fn set_bookmark_scope(&self, scope_id: Option<String>) -> Result<(), SdkError> {
+        let scope = scope_id.as_deref().map(uuid).transpose()?;
+        self.with_state(|state| state.lifecycle.bind(scope))
     }
     async fn shutdown(&self) -> Result<(), SdkError> {
         // The worker owns the permit even if the caller cancels its shutdown future.
         let permit = Arc::clone(&self.drain).lock_owned().await;
-        let Some(state) = self.state.lock().map_err(|_| SdkError::Internal)?.take() else {
+        let Some(mut state) = self.state.lock().map_err(|_| SdkError::Internal)?.take() else {
             return Ok(());
         };
-        state.bookmarks.close();
+        state.lifecycle.close();
         runtime()?
             .spawn(async move {
                 let _permit = permit;
+                let socket = state.lifecycle.join().await;
                 let result = state.auth.shutdown().await;
                 tokio::task::spawn_blocking(move || drop(state))
                     .await
                     .map_err(|_| SdkError::Internal)?;
-                result
+                socket.and(result)
             })
             .await
             .map_err(|_| SdkError::Internal)?
@@ -222,13 +270,9 @@ impl AuthModule for CoreClient {
         password: String,
         device_info: DeviceInfo,
     ) -> Result<AuthSession, SdkError> {
-        let (auth, bookmarks) =
-            self.with_state(|state| (state.auth.clone(), state.bookmarks.clone()))?;
-        let session = auth
+        self.auth_handle()?
             .login(LoginMethod::Password { account, password }, device_info)
-            .await?;
-        bookmarks.resume(false);
-        Ok(session)
+            .await
     }
     async fn login_otp(
         &self,
@@ -236,13 +280,9 @@ impl AuthModule for CoreClient {
         code: String,
         device_info: DeviceInfo,
     ) -> Result<AuthSession, SdkError> {
-        let (auth, bookmarks) =
-            self.with_state(|state| (state.auth.clone(), state.bookmarks.clone()))?;
-        let session = auth
+        self.auth_handle()?
             .login(LoginMethod::Otp { target, code }, device_info)
-            .await?;
-        bookmarks.resume(false);
-        Ok(session)
+            .await
     }
     async fn get_valid_access_token(&self) -> Result<String, SdkError> {
         self.auth_handle()?.access_token().await
@@ -328,16 +368,28 @@ impl BookmarkSyncModule for CoreClient {
 #[async_trait::async_trait]
 impl ProfileModule for CoreClient {
     async fn list_profiles(&self) -> Result<Vec<ProfileSummary>, SdkError> {
-        self.pending_module()
+        self.account_job(
+            |state| state.profiles.clone(),
+            |profiles, binding| async move { profiles.list(binding).await },
+        )
+        .await
     }
     async fn get_profile_payload(
         &self,
-        _profile_id: String,
+        profile_id: String,
     ) -> Result<ProfileRuntimeConfig, SdkError> {
-        self.pending_module()
+        self.account_job(
+            |state| state.profiles.clone(),
+            move |profiles, binding| async move { profiles.runtime(binding, profile_id).await },
+        )
+        .await
     }
-    async fn save_profile(&self, _req: UpsertProfileReq) -> Result<ProfileSummary, SdkError> {
-        self.pending_module()
+    async fn save_profile(&self, req: UpsertProfileReq) -> Result<ProfileSummary, SdkError> {
+        self.account_job(
+            |state| state.profiles.clone(),
+            move |profiles, binding| async move { profiles.save(binding, req).await },
+        )
+        .await
     }
 }
 
@@ -345,15 +397,17 @@ impl ProfileModule for CoreClient {
 impl ExtensionModule for CoreClient {
     async fn list_assigned_extensions(
         &self,
-        _profile_id: String,
+        profile_id: String,
     ) -> Result<Vec<ExtensionItem>, SdkError> {
-        self.pending_module()
+        self.account_job(
+            |state| state.extensions.clone(),
+            move |extensions, binding| async move { extensions.list(binding, profile_id).await },
+        )
+        .await
     }
-    async fn ensure_crx_cached(
-        &self,
-        _crx_id: String,
-        _version: String,
-    ) -> Result<String, SdkError> {
-        self.pending_module()
+    async fn ensure_crx_cached(&self, crx_id: String, version: String) -> Result<String, SdkError> {
+        self.account_job(|state| state.extensions.clone(), move |extensions, binding| async move {
+            extensions.ensure(binding, crx_id, version).await
+        }).await
     }
 }

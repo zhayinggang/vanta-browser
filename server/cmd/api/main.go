@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"vanta-browser/server/internal/config"
 	extensionrepo "vanta-browser/server/internal/extension/repo"
 	extensionsvc "vanta-browser/server/internal/extension/service"
+	"vanta-browser/server/internal/observability"
 	profilecrypt "vanta-browser/server/internal/profile/crypt"
 	profilerepo "vanta-browser/server/internal/profile/repo"
 	profilesvc "vanta-browser/server/internal/profile/service"
@@ -39,28 +41,36 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	metrics := observability.New(log.Default())
+	redis.SetLogger(observability.RedisWarnings{Metrics: metrics})
 	services, closeStores, err := configureServices(ctx, cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer closeStores()
+	services.Metrics = metrics
 	gin.SetMode(gin.ReleaseMode)
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: router.New(services),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ErrorLog: metrics.HTTPErrorLog()}
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		log.Fatal("API listener unavailable")
+	}
+	defer listener.Close()
 	done := make(chan error, 1)
-	go func() { done <- srv.ListenAndServeTLS(cfg.CertFile, cfg.KeyFile) }()
-	log.Printf("Vanta API listening on %s (TLS 1.3)", cfg.ListenAddr)
+	go func() { done <- srv.ServeTLS(listener, cfg.CertFile, cfg.KeyFile) }()
+	log.Printf("Vanta API listening on %s (TLS 1.3)", listener.Addr())
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			log.Fatal("API serving failed")
 		}
 	case <-ctx.Done():
 		timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(timeout); err != nil {
-			log.Fatal(err)
+			log.Print("API graceful shutdown timed out")
 		}
 	}
 }
@@ -132,7 +142,15 @@ func configureServices(ctx context.Context, cfg config.Config) (router.Services,
 		bookmarkStore := bookmarkrepo.NewPostgres(pool)
 		services.Bookmarks = bookmarksvc.New(bookmarkStore, relay.Publish)
 		services.WebSocket = realtime.NewGateway(hub, authentication.Verify, bookmarkStore.OwnsScope).Handle
-		stopRealtime = relay.Start(ctx)
+		stopRelay := relay.Start(ctx)
+		stopRealtime = func() {
+			stopRelay()
+			timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := hub.Wait(timeout); err != nil {
+				log.Print("WebSocket drain timed out")
+			}
+		}
 		stopRetention = startBookmarkRetention(ctx, bookmarkStore.Archive, time.Minute, time.Hour)
 	}
 	return services, func() {

@@ -120,13 +120,18 @@ async fn run() -> io::Result<()> {
         Ok("custom") | Err(env::VarError::NotPresent) => Mode::Custom,
         _ => return Err(platform::denied()),
     };
-    let profiles = Arc::new(Profiles::new(
-        root.join("local-profiles"),
-        browser()?,
-        mode,
-        env::current_exe()?,
-    )?);
     let sdk = Sdk::open(&root, vault.clone()).await?;
+    let catalog = vanta_daemon::catalog::Catalog::new(sdk.api_origin(), sdk.api_ca())
+        .map_err(io::Error::other)?;
+    let profiles = Arc::new(
+        Profiles::new(
+            root.join("local-profiles"),
+            browser()?,
+            mode,
+            env::current_exe()?,
+        )?
+        .with_bookmarks(sdk.bookmarks()),
+    );
     let mut key = [0; 32];
     getrandom::fill(&mut key).map_err(io::Error::other)?;
     platform::atomic_write(&root.join("daemon.key"), &key)?;
@@ -137,6 +142,7 @@ async fn run() -> io::Result<()> {
             profiles,
             vault,
             sdk,
+            catalog,
         }),
         shutdown(owned),
     )

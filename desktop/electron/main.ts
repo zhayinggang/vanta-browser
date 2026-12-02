@@ -1,13 +1,14 @@
-import { app, BrowserWindow, ipcMain } from "electron";
-import { isAbsolute, join } from "node:path";
+import { app, BrowserWindow, dialog, ipcMain, type WebFrameMain } from "electron";
+import { extname, isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { callDaemon } from "./daemon";
-import { loginInput, profileId, runtimeRequest } from "./protocol";
-import type { Reply, Request } from "./contracts";
+import { cloudRequest, loginInput, profileId, runtimeRequest } from "./protocol";
+import type { AuthState, Reply, Request, Snapshot, SyncStatusEvent } from "./contracts";
 
 const page = join(__dirname, "../dist/index.html");
+const pageUrl = pathToFileURL(page).href;
 let window: BrowserWindow | null = null;
 app.setName("Vanta");
 const ipcDirectory = process.env.VANTA_IPC_DIR || join(app.getPath("userData"), "ipc");
@@ -47,13 +48,12 @@ function processRequest(method: "startProfile" | "stopProfile" | "profileStatus"
     if (id) return { method, profileId: id };
   };
 }
-const commands: Record<Request["method"], (value: unknown) => Request | undefined> = {
+const commands: Partial<Record<Request["method"], (value: unknown) => Request | undefined>> = {
   startProfile: processRequest("startProfile"),
   stopProfile: processRequest("stopProfile"),
   profileStatus: processRequest("profileStatus"),
   setProfileRuntime: runtimeRequest,
   state: () => ({ method: "state" }),
-  syncNow: () => ({ method: "syncNow" }),
   login: value => {
     const input = loginInput(value);
     if (input) return { method: "login", input };
@@ -62,19 +62,101 @@ const commands: Record<Request["method"], (value: unknown) => Request | undefine
     ? { method: "requestOtp", target: value } : undefined,
   logout: value => typeof value === "boolean" ? { method: "logout", clearLocalData: value } : undefined,
 };
+const cloudMethods = [
+  "syncNow", "listProfiles", "getProfile", "saveProfile", "deleteProfile", "listProfileTemplates", "saveProfileTemplate",
+  "generateProfile", "getBookmarkTree", "resolveInitialBookmarks", "listExtensionPackages", "listExtensions",
+  "favoriteExtension", "saveExtensionAssignment", "deleteExtensionAssignment", "stageProfileExtension",
+] as const satisfies Request["method"][];
+for (const method of cloudMethods) commands[method] = value => cloudRequest(method, value);
+
+let authEpoch = 0;
+let authPending = 0;
+let authQueue = Promise.resolve();
+let publishedAuth: AuthState | undefined;
+const publishedSync = new Map<string, string>();
+
+function trustedFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
+  return !!window && !window.webContents.isDestroyed() && frame === window.webContents.mainFrame && frame?.url === pageUrl;
+}
+
+function publishStatus(state: Snapshot, events: SyncStatusEvent[] = []) {
+  const frame = window?.webContents.mainFrame;
+  if (!trustedFrame(frame) || window?.webContents.isLoadingMainFrame()) return;
+  const auth: AuthState = { account: state.account, authStatus: state.authStatus ?? (state.account ? "active" : "signed_out") };
+  if (publishedAuth?.account !== auth.account || publishedAuth?.authStatus !== auth.authStatus) {
+    publishedAuth = auth;
+    publishedSync.clear();
+    frame.send("vanta:authStateChanged", auth);
+  }
+  if (auth.authStatus !== "active") return;
+  for (const event of events) {
+    const serial = JSON.stringify(event);
+    if (publishedSync.get(event.scopeId) === serial) continue;
+    publishedSync.set(event.scopeId, serial);
+    frame.send("vanta:syncStatusChanged", event);
+  }
+}
+
+async function dispatch(request: Parameters<typeof callDaemon>[1]) {
+  await ensureDaemon();
+  const reply = await callDaemon(ipcDirectory, request);
+  if (!reply.ok && reply.error === "unavailable" && !ownedDaemon) daemonReady = undefined;
+  return reply;
+}
+
+function dispatchAuth(request: Request, frame: WebFrameMain) {
+  const epoch = ++authEpoch;
+  authPending++;
+  const run = authQueue.then(async (): Promise<Reply> => {
+    if (!trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+    const reply = await dispatch(request);
+    if (epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+    if (reply.ok) publishStatus(reply.state);
+    return reply;
+  }).finally(() => { authPending--; });
+  authQueue = run.then(() => {}, () => {});
+  return run;
+}
+
 for (const [method, parse] of Object.entries(commands)) {
-  ipcMain.handle("vanta:" + method, async (event, value: unknown): Promise<Reply> => {
+  ipcMain.handle("vanta:" + method, async (event, value: unknown) => {
     const frame = event.senderFrame;
-    if (!window || frame !== window.webContents.mainFrame || frame?.url !== pathToFileURL(page).href)
-      return { ok: false, error: "unauthorized" };
+    if (!trustedFrame(frame)) return { ok: false, error: "unauthorized" };
     const request = parse(value);
     if (!request) return { ok: false, error: "invalid_argument" };
-    await ensureDaemon();
-    const reply = await callDaemon(ipcDirectory, request);
-    if (!reply.ok && reply.error === "unavailable" && !ownedDaemon) daemonReady = undefined;
-    return reply;
+    if (request.method === "login" || request.method === "logout") return dispatchAuth(request, frame);
+    const epoch = authEpoch;
+    await authQueue;
+    if (epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+    const reply = await dispatch(request);
+    return epoch === authEpoch && trustedFrame(frame) ? reply : { ok: false, error: "unauthorized" };
   });
 }
+
+ipcMain.handle("vanta:uploadExtension", async (event, value: unknown) => {
+  const frame = event.senderFrame;
+  const owner = window;
+  if (!owner || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  if (value !== undefined) return { ok: false, error: "invalid_argument" };
+  const epoch = authEpoch;
+  await authQueue;
+  const before = await dispatch({ method: "state" });
+  if (!before.ok) return before;
+  if (!before.state.account || epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  const selected = await dialog.showOpenDialog(owner, { properties: ["openFile"], filters: [{ name: "Chrome extension", extensions: ["crx"] }] })
+    .catch(() => undefined);
+  if (!selected) return { ok: false, error: "unavailable" };
+  const path = selected.filePaths[0];
+  if (selected.canceled || selected.filePaths.length !== 1 || !isAbsolute(path) || extname(path).toLowerCase() !== ".crx")
+    return { ok: false, error: "invalid_argument" };
+  if (epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  const after = await dispatch({ method: "state" });
+  if (!after.ok) return after;
+  if (after.state.account !== before.state.account || epoch !== authEpoch || !trustedFrame(frame))
+    return { ok: false, error: "unauthorized" };
+  const uploaded = await dispatch({ method: "uploadExtension", path, expectedAccount: before.state.account });
+  return epoch === authEpoch && trustedFrame(frame) ? uploaded : { ok: false, error: "unauthorized" };
+});
 
 function openWindow() {
   window = new BrowserWindow({
@@ -83,6 +165,7 @@ function openWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
+  window.webContents.on("did-start-loading", () => { publishedAuth = undefined; publishedSync.clear(); });
   window.on("closed", () => { window = null; });
   void window.loadFile(page);
 }
@@ -90,14 +173,21 @@ let closing = false;
 async function pollAccount() {
   await ensureDaemon();
   while (!closing) {
-    const reply = await callDaemon(ipcDirectory, { method: "pollAccount" });
+    const epoch = authEpoch;
+    const canPublish = authPending === 0;
+    const reply = await dispatch({ method: "pollAccount" });
+    if (reply.ok && !closing && canPublish && epoch === authEpoch && authPending === 0) publishStatus(reply.state, reply.syncEvents);
     if (reply.ok && reply.openAccount && !closing) {
       if (!window) openWindow();
       if (window?.isMinimized()) window.restore();
       window?.show();
       window?.focus();
       const target = window?.webContents;
-      const notify = () => { if (target && !target.isDestroyed()) target.send("vanta:openAccount"); };
+      const notify = () => {
+        if (!target || target.isDestroyed()) return;
+        const frame = target.mainFrame;
+        if (trustedFrame(frame)) frame.send("vanta:openAccount");
+      };
       if (target?.isLoadingMainFrame()) target.once("did-finish-load", notify);
       else notify();
     }

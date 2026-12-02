@@ -1,0 +1,968 @@
+diff --git a/chrome/browser/ui/views/profiles/BUILD.gn b/chrome/browser/ui/views/profiles/BUILD.gn
+--- a/chrome/browser/ui/views/profiles/BUILD.gn
++++ b/chrome/browser/ui/views/profiles/BUILD.gn
+@@ -309,6 +309,20 @@
+       "//ui/native_theme",
+       "//ui/views",
+     ]
++    if (is_mac || is_win) {
++      sources += [
++        "//vanta/bookmark_sync/bookmark_bridge.cc",
++        "//vanta/bookmark_sync/bookmark_bridge.h",
++        "//vanta/bookmark_sync/remote_apply_scope.h",
++      ]
++      deps += [
++        "//chrome/browser/bookmarks",
++        "//components/bookmarks/browser",
++        "//components/bookmarks/common",
++        "//url",
++        "//vanta/auth_strip:host",
++      ]
++    }
+   }
+ 
+   source_set("avatar_toolbar_button_browser_tests") {
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+@@ -14,7 +14,12 @@
+ #include "build/build_config.h"
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ #include "base/command_line.h"
++#include "chrome/browser/browser_process.h"
++#include "ui/views/background.h"
++#include "ui/views/border.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "vanta/auth_strip/launch_channel.h"
++#include "vanta/bookmark_sync/bookmark_bridge.h"
+ #endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+@@ -54,6 +59,75 @@
+ // Value used to enlarge the AvatarIcon to accommodate for DIP scaling.
+ constexpr int kAvatarIconEnlargement = 1;
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++constexpr int kBookmarkBadgeId = 0x564201;
++constexpr int kBookmarkBadgeSize = 16;
++
++class BookmarkBadge final : public views::LabelButton {
++  METADATA_HEADER(BookmarkBadge, views::LabelButton)
++
++ public:
++  explicit BookmarkBadge(vanta::BookmarkBridge* bridge)
++      : views::LabelButton(base::BindRepeating(&vanta::BookmarkBridge::Retry,
++                                              base::Unretained(bridge)),
++                           u""),
++        subscription_(bridge->Subscribe(base::BindRepeating(
++            &BookmarkBadge::Update, base::Unretained(this), bridge))) {
++    SetID(kBookmarkBadgeId);
++    SetBorder(views::CreateEmptyBorder(gfx::Insets()));
++    SetHorizontalAlignment(gfx::ALIGN_CENTER);
++    SetTextColor(views::Button::STATE_NORMAL, SK_ColorWHITE);
++    SetTextColor(views::Button::STATE_DISABLED, SK_ColorWHITE);
++    Update(bridge);
++  }
++
++ private:
++  void Update(vanta::BookmarkBridge* bridge) {
++    const auto phase = bridge->phase();
++    const bool zh = g_browser_process &&
++                    g_browser_process->GetApplicationLocale().starts_with("zh");
++    std::u16string label;
++    SkColor color;
++    if (phase == "synced") {
++      label = zh ? u"书签已同步" : u"Bookmarks synced";
++      SetText(u"✔");
++      color = SkColorSetRGB(22, 113, 61);
++    } else if (phase == "syncing" || phase == "choice") {
++      label = phase == "choice"
++                  ? (zh ? u"书签同步等待首次选择" : u"Bookmark sync awaiting initial choice")
++                  : (zh ? u"书签同步中" : u"Bookmarks syncing");
++      SetText(u"↻");
++      color = SkColorSetRGB(25, 90, 170);
++    } else if (phase == "offline_pending") {
++      label = zh ? u"书签离线待同步" : u"Bookmarks pending offline";
++      SetText(u"…");
++      color = SkColorSetRGB(138, 85, 0);
++    } else if (phase == "failed") {
++      label = zh ? u"书签同步异常，点击重试" : u"Retry bookmark sync";
++      SetText(u"!");
++      color = SkColorSetRGB(172, 36, 44);
++    } else {
++      SetVisible(false);
++      return;
++    }
++    SetVisible(true);
++    SetBackground(views::CreateRoundedRectBackground(color, 8));
++    SetEnabled(phase == "failed");
++    // Views hides non-focusable descendants of the focusable avatar. Keep
++    // non-actionable statuses readable without adding a Tab stop.
++    SetFocusBehavior(phase == "failed" ? FocusBehavior::ALWAYS
++                                       : FocusBehavior::ACCESSIBLE_ONLY);
++    SetTooltipText(label);
++    GetViewAccessibility().SetName(label);
++  }
++
++  base::CallbackListSubscription subscription_;
++};
++
++BEGIN_METADATA(BookmarkBadge)
++END_METADATA
++#endif
++
+ }  // namespace
+ 
+ AvatarToolbarButton::AvatarToolbarButton(BrowserWindowInterface* browser)
+@@ -63,6 +137,11 @@
+       state_manager_(*this, browser),
+       slide_animation_(this) {
+   state_manager_.InitializeStates();
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (auto* bridge = vanta::BookmarkBridge::ForProfile(browser->GetProfile())) {
++    AddChildView(std::make_unique<BookmarkBadge>(bridge));
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // On CrOS this button should only show as badging for Incognito, Guest and
+   // captivie portal signin. It's only enabled for non captive portal Incognito
+@@ -204,6 +283,12 @@
+   gfx::Size image_size = image->GetImage().size();
+   image_size.Enlarge(kAvatarIconEnlargement, kAvatarIconEnlargement);
+   image->SetSize(image_size);
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (auto* badge = GetViewByID(kBookmarkBadgeId)) {
++    badge->SetBounds(std::max(0, width() - kBookmarkBadgeSize), 0,
++                     kBookmarkBadgeSize, kBookmarkBadgeSize);
++  }
++#endif
+ }
+ 
+ void AvatarToolbarButton::AnimateTextChange(
+diff --git a/vanta/auth_strip/launch_channel.cc b/vanta/auth_strip/launch_channel.cc
+--- a/vanta/auth_strip/launch_channel.cc
++++ b/vanta/auth_strip/launch_channel.cc
+@@ -8,6 +8,7 @@
+ #include "base/json/json_writer.h"
+ #include "base/no_destructor.h"
+ #include "base/process/process_handle.h"
++#include "base/synchronization/lock.h"
+ #include "base/uuid.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+@@ -26,7 +27,10 @@
+ namespace {
+ // Bootstrap runs before profile creation. UI/account callbacks run on the Browser UI thread.
+ struct Channel {
++  base::ScopedFILE input;
+   base::ScopedFILE output;
++  base::Lock output_lock;
++  bool bookmarks = false;
+   std::string generation;
+   base::DictValue runtime;
+   bool ready = false;
+@@ -84,6 +88,22 @@
+   return stream;
+ #endif
+ }
++bool WriteFrame(const base::DictValue& frame) {
++  auto encoded = base::WriteJson(frame);
++  if (!encoded || encoded->size() >= 16 * 1024 * 1024) {
++    return false;
++  }
++  auto& s = Get();
++  base::AutoLock lock(s.output_lock);
++  for (unsigned char byte : *encoded) {
++    if (std::fputc(byte, s.output.get()) == EOF) {
++      return false;
++    }
++  }
++  return std::fputc('\n', s.output.get()) != EOF &&
++         std::fflush(s.output.get()) == 0;
++}
++
+ bool Emit(const char* field) {
+   auto& s = Get();
+   if (!s.output) return false;
+@@ -99,12 +119,10 @@
+       frame.Set("cssLocalFontPolicyVersion", 1);
+     }
+   }
+-  auto encoded = base::WriteJson(frame);
+-  if (!encoded) return false;
+-  for (unsigned char byte : *encoded) {
+-    if (std::fputc(byte, s.output.get()) == EOF) return false;
+-  }
+-  return std::fputc('\n', s.output.get()) != EOF && std::fflush(s.output.get()) == 0;
++  if (s.bookmarks && std::string_view(field) == "ready") {
++    frame.Set("bookmarkBridgeVersion", 1);
++  }
++  return WriteFrame(frame);
+ }
+ }  // namespace
+ 
+@@ -121,7 +139,6 @@
+   while ((c = std::fgetc(input.get())) != EOF && c != '\n' && line.size() <= 68 * 1024) {
+     line.push_back(static_cast<char>(c));
+   }
+-  input.reset();
+   if (c != '\n' || line.size() > 68 * 1024) return false;
+   auto data = base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
+   if (!data || data->FindInt("version") != 1 ||
+@@ -153,6 +170,10 @@
+     }
+     s.confirms_css_local_font_policy = true;
+   }
++  if (data->FindInt("bookmarkBridgeVersion") == 1) {
++    s.bookmarks = true;
++    s.input = std::move(input);
++  }
+   s.runtime = std::move(*data->FindDict("runtime"));
+   return true;
+ }
+@@ -171,6 +192,25 @@
+   } else {
+     s.pending_account = true;
+   }
++}
++
++bool HasBookmarkChannel() {
++  return Get().bookmarks;
++}
++
++base::ScopedFILE TakeBookmarkInput() {
++  return std::move(Get().input);
++}
++
++bool SendBookmarkFrame(base::DictValue event) {
++  if (!HasBookmarkChannel()) {
++    return false;
++  }
++  base::DictValue frame;
++  frame.Set("bookmark", std::move(event));
++  frame.Set("generation", Get().generation);
++  frame.Set("pid", static_cast<int>(base::GetCurrentProcId()));
++  return WriteFrame(frame);
+ }
+ 
+ std::optional<std::pair<std::string, std::string>> ProxyCredentials(
+diff --git a/vanta/auth_strip/launch_channel.h b/vanta/auth_strip/launch_channel.h
+--- a/vanta/auth_strip/launch_channel.h
++++ b/vanta/auth_strip/launch_channel.h
+@@ -6,11 +6,19 @@
+ #include <string_view>
+ #include <utility>
+ 
++#include "base/files/scoped_file.h"
++#include "base/values.h"
++
+ namespace vanta {
+ // Browser process only. The launcher owns the other ends of both inherited pipes.
+ bool Bootstrap(std::string_view generation, std::string_view directory_id);
+ void WindowDidShow();
+ void OpenAccount();
++// Negotiated at bootstrap. The browser model takes the input once on the UI
++// sequence, then reads it on a blocking task. Output shares the private pipe.
++bool HasBookmarkChannel();
++base::ScopedFILE TakeBookmarkInput();
++bool SendBookmarkFrame(base::DictValue event);
+ std::optional<std::pair<std::string, std::string>> ProxyCredentials(
+     std::string_view scheme, std::string_view host, int port);
+ }  // namespace vanta
+diff --git a/vanta/bookmark_sync/bookmark_bridge.cc b/vanta/bookmark_sync/bookmark_bridge.cc
+new file mode 100644
+--- /dev/null
++++ b/vanta/bookmark_sync/bookmark_bridge.cc
+@@ -0,0 +1,619 @@
++#include "vanta/bookmark_sync/bookmark_bridge.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <map>
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <tuple>
++#include <utility>
++#include <vector>
++
++#include "base/containers/adapters.h"
++#include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/json/json_reader.h"
++#include "base/location.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/sequence_checker.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/supports_user_data.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/uuid.h"
++#include "base/values.h"
++#include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/bookmarks/browser/bookmark_model.h"
++#include "components/bookmarks/browser/bookmark_model_observer.h"
++#include "components/bookmarks/common/bookmark_bar_visibility_state.h"
++#include "components/bookmarks/common/bookmark_metrics.h"
++#include "components/bookmarks/common/bookmark_pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "url/gurl.h"
++#include "vanta/auth_strip/launch_channel.h"
++#include "vanta/bookmark_sync/remote_apply_scope.h"
++
++namespace vanta {
++namespace {
++using bookmarks::BookmarkModel;
++using bookmarks::BookmarkNode;
++using bookmarks::metrics::BookmarkEditSource;
++constexpr char kBridgeKey[] = "vanta-bookmark-bridge";
++constexpr size_t kMaxFrame = 16 * 1024 * 1024;
++constexpr size_t kEditBatch = 256;
++
++void ReadFrames(base::ScopedFILE input,
++                base::RepeatingCallback<void(base::DictValue)> receive,
++                base::OnceClosure closed) {
++  std::string line;
++  for (int byte; (byte = std::fgetc(input.get())) != EOF;) {
++    if (byte != '\n') {
++      line.push_back(static_cast<char>(byte));
++      if (line.size() >= kMaxFrame) {
++        break;
++      }
++      continue;
++    }
++    auto message = base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
++    if (!message) {
++      break;
++    }
++    receive.Run(std::move(*message));
++    line.clear();
++  }
++  std::move(closed).Run();
++}
++
++std::string Id(const BookmarkNode* node) {
++  return node->uuid().AsLowercaseString();
++}
++
++struct PostImage {
++  base::Uuid uuid;
++  std::string parent;
++  std::string root;
++  std::string rank;
++  std::u16string title;
++  std::optional<GURL> url;
++};
++
++bool ReadProjection(const base::ListValue& changes,
++                    std::map<std::string, PostImage>& projection) {
++  for (const auto& value : changes) {
++    const auto* row = value.GetIfDict();
++    if (!row) {
++      return false;
++    }
++    const auto* id = row->FindString("node_uuid");
++    const auto* title = row->FindString("title");
++    const auto* type = row->FindString("node_type");
++    const auto* rank = row->FindString("rank_key");
++    if (!id || !title || !type || !rank) {
++      return false;
++    }
++    auto uuid = base::Uuid::ParseLowercase(*id);
++    if (!uuid.is_valid()) {
++      return false;
++    }
++    if (row->FindBool("is_deleted").value_or(false)) {
++      projection.erase(*id);
++      continue;
++    }
++    PostImage node;
++    node.uuid = std::move(uuid);
++    node.rank = *rank;
++    node.title = base::UTF8ToUTF16(*title);
++    if (const auto* parent = row->FindString("parent_uuid")) {
++      node.parent = *parent;
++    }
++    if (const auto* root = row->FindString("root_kind")) {
++      node.root = *root;
++    }
++    if (*type == "url") {
++      const auto* url = row->FindString("url");
++      if (!url || !node.url.emplace(*url).is_valid()) {
++        return false;
++      }
++    } else if (*type != "folder") {
++      return false;
++    }
++    projection.insert_or_assign(*id, std::move(node));
++  }
++  return true;
++}
++
++class Bridge final : public BookmarkBridge,
++                     public base::SupportsUserData::Data,
++                     public bookmarks::BookmarkModelObserver {
++ public:
++  Bridge(BookmarkModel* model, base::ScopedFILE input)
++      : model_(model),
++        writer_(base::ThreadPool::CreateSequencedTaskRunner(
++            {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++             base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})) {
++    observation_.Observe(model);
++    base::ThreadPool::PostTask(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(&ReadFrames, std::move(input),
++                       base::BindPostTaskToCurrentDefault(base::BindRepeating(
++                           &Bridge::Receive, weak_.GetWeakPtr())),
++                       base::BindPostTaskToCurrentDefault(base::BindOnce(
++                           &Bridge::Disconnected, weak_.GetWeakPtr()))));
++  }
++
++  std::string_view phase() const override { return phase_; }
++
++  base::CallbackListSubscription Subscribe(base::RepeatingClosure fn) override {
++    return listeners_.Add(std::move(fn));
++  }
++
++  void Retry() override {
++    if (!binding_.empty()) {
++      base::DictValue frame;
++      frame.Set("kind", "retry");
++      Send(std::move(frame));
++    }
++  }
++
++ private:
++  void BookmarkModelLoaded(bool) override { SendSnapshot(); }
++
++  void BookmarkModelBeingDeleted() override {
++    observation_.Reset();
++    weak_.InvalidateWeakPtrs();
++    model_ = nullptr;
++  }
++
++  bool InScope(const BookmarkNode* node) const {
++    for (; node; node = node->parent()) {
++      if (node == model_->bookmark_bar_node() ||
++          node == model_->other_node()) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  base::DictValue Serialize(const BookmarkNode* node) const {
++    base::DictValue row;
++    row.Set("uuid", Id(node));
++    row.Set("title", base::UTF16ToUTF8(node->GetTitle()));
++    if (node == model_->bookmark_bar_node()) {
++      row.Set("root", "bookmark_bar");
++    } else if (node == model_->other_node()) {
++      row.Set("root", "other");
++    } else {
++      row.Set("parent", Id(node->parent()));
++    }
++    if (node->is_url()) {
++      row.Set("url", node->url().spec());
++    }
++    return row;
++  }
++
++  void SendSnapshot() {
++    if (!model_->loaded() || binding_.empty()) {
++      return;
++    }
++    base::ListValue nodes;
++    std::vector<const BookmarkNode*> pending = {model_->other_node(),
++                                                model_->bookmark_bar_node()};
++    while (!pending.empty()) {
++      const BookmarkNode* node = pending.back();
++      pending.pop_back();
++      nodes.Append(Serialize(node));
++      for (const auto& child : base::Reversed(node->children())) {
++        pending.push_back(child.get());
++      }
++    }
++    base::DictValue frame;
++    frame.Set("kind", "snapshot");
++    frame.Set("nodes", std::move(nodes));
++    Send(std::move(frame));
++  }
++
++  void Send(base::DictValue frame) {
++    frame.Set("binding", binding_);
++    writer_->PostTask(FROM_HERE,
++                      base::BindOnce(base::IgnoreResult(&SendBookmarkFrame),
++                                     std::move(frame)));
++  }
++
++  bool Observing() const {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_);
++    return !binding_.empty() && !guard_.is_applying_remote_update();
++  }
++
++  void Record(base::DictValue operation) {
++    operations_.Append(std::move(operation));
++    ScheduleFlush();
++  }
++
++  void ScheduleFlush() {
++    if (batch_depth_ || flush_pending_ || operations_.empty()) {
++      return;
++    }
++    flush_pending_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&Bridge::Flush, weak_.GetWeakPtr()));
++  }
++
++  void Flush() {
++    flush_pending_ = false;
++    if (batch_depth_ || !Observing()) {
++      return;
++    }
++    base::ListValue batch;
++    for (auto& value : operations_) {
++      batch.Append(std::move(value));
++      if (batch.size() == kEditBatch) {
++        SendEdits(std::exchange(batch, base::ListValue()));
++      }
++    }
++    operations_.clear();
++    if (!batch.empty()) {
++      SendEdits(std::move(batch));
++    }
++  }
++
++  void SendEdits(base::ListValue ops) {
++    base::DictValue frame;
++    frame.Set("kind", "edit");
++    frame.Set("sequence", ++sent_);
++    frame.Set("ops", std::move(ops));
++    Send(std::move(frame));
++  }
++
++  void RecordPosition(std::string_view kind, const BookmarkNode* parent,
++                      size_t index) {
++    const auto* node = parent->children()[index].get();
++    base::DictValue row = Serialize(node);
++    row.Set("op", kind);
++    if (index != 0) {
++      row.Set("left", Id(parent->children()[index - 1].get()));
++    }
++    if (index + 1 < parent->children().size()) {
++      row.Set("right", Id(parent->children()[index + 1].get()));
++    }
++    Record(std::move(row));
++  }
++
++  void BookmarkNodeAdded(const BookmarkNode* parent, size_t index,
++                         bool added_by_user) override {
++    if (Observing() && InScope(parent)) {
++      RecordPosition("create", parent, index);
++    }
++  }
++
++  void BookmarkNodeMoved(const BookmarkNode* old_parent, size_t old_index,
++                         const BookmarkNode* parent, size_t index) override {
++    if (!Observing()) {
++      return;
++    }
++    const bool source = InScope(old_parent);
++    if (InScope(parent)) {
++      RecordPosition(source ? "move" : "create", parent, index);
++      if (!source) {
++        const BookmarkNode* root = parent->children()[index].get();
++        std::vector<const BookmarkNode*> parents{root};
++        while (!parents.empty()) {
++          const auto* folder = parents.back();
++          parents.pop_back();
++          for (size_t child = 0; child < folder->children().size(); ++child) {
++            RecordPosition("create", folder, child);
++            parents.push_back(folder->children()[child].get());
++          }
++        }
++      }
++    } else if (source) {
++      Delete(Id(parent->children()[index].get()));
++    }
++  }
++
++  void BookmarkNodeChanged(const BookmarkNode* node) override {
++    if (Observing() && !model_->is_permanent_node(node) && InScope(node)) {
++      auto row = Serialize(node);
++      row.Set("op", "update");
++      Record(std::move(row));
++    }
++  }
++
++  void Delete(const std::string& id) {
++    base::DictValue op;
++    op.Set("op", "delete");
++    op.Set("uuid", id);
++    Record(std::move(op));
++  }
++
++  void BookmarkNodeRemoved(const BookmarkNode* parent, size_t old_index,
++                           const BookmarkNode* node,
++                           const std::set<GURL>& no_longer_bookmarked,
++                           const base::Location& location) override {
++    if (Observing() && InScope(parent)) {
++      Delete(Id(node));
++    }
++  }
++
++  void BookmarkNodeFaviconChanged(const BookmarkNode*) override {}
++
++  void BookmarkNodeChildrenReordered(const BookmarkNode* node) override {
++    if (!Observing() || !InScope(node)) {
++      return;
++    }
++    base::ListValue children;
++    for (const auto& child : node->children()) {
++      children.Append(Id(child.get()));
++    }
++    base::DictValue op;
++    op.Set("op", "reorder");
++    op.Set("parent", Id(node));
++    op.Set("children", std::move(children));
++    Record(std::move(op));
++  }
++
++  void OnWillRemoveAllUserBookmarks(const base::Location&) override {
++    if (Observing()) {
++      for (const auto* root : {model_->bookmark_bar_node(), model_->other_node()}) {
++        for (const auto& child : root->children()) {
++          Delete(Id(child.get()));
++        }
++      }
++    }
++  }
++
++  void BookmarkAllUserNodesRemoved(const std::set<GURL>&,
++                                   const base::Location&) override {}
++
++  void GroupedBookmarkChangesBeginning() override { ++batch_depth_; }
++  void GroupedBookmarkChangesEnded() override {
++    --batch_depth_;
++    ScheduleFlush();
++  }
++  void ExtensiveBookmarkChangesBeginning() override { ++batch_depth_; }
++  void ExtensiveBookmarkChangesEnded() override {
++    --batch_depth_;
++    ScheduleFlush();
++  }
++
++  void SetPhase(std::string_view phase) {
++    if (phase_ != phase) {
++      phase_ = phase;
++      listeners_.Notify();
++    }
++  }
++
++  void Disconnected() {
++    if (!binding_.empty()) {
++      SetPhase("failed");
++    }
++  }
++
++  void Receive(base::DictValue message) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_);
++    const auto* kind = message.FindString("kind");
++    const auto* binding = message.FindString("binding");
++    if (!model_ || !kind || !binding) {
++      return;
++    }
++    if (*kind == "prepare") {
++      binding_ = *binding;
++      projection_.clear();
++      operations_.clear();
++      sent_ = acknowledged_ = 0;
++      projection_dirty_ = false;
++      SetPhase(binding_.empty() ? "inactive" : "syncing");
++      SendSnapshot();
++      return;
++    }
++    if (binding_.empty() || binding_ != *binding) {
++      return;
++    }
++    if (*kind == "status") {
++      if (const auto* phase = message.FindString("phase")) {
++        SetPhase(*phase);
++      }
++      return;
++    }
++    if (*kind != "apply") {
++      return;
++    }
++    const auto ack = message.FindInt("ack");
++    const auto* nodes = message.FindList("nodes");
++    if (!ack || *ack < acknowledged_ || *ack > sent_ || !nodes) {
++      SetPhase("failed");
++      return;
++    }
++    if (message.FindBool("full").value_or(false)) {
++      projection_.clear();
++    }
++    if (!ReadProjection(*nodes, projection_)) {
++      SetPhase("failed");
++      return;
++    }
++    acknowledged_ = *ack;
++    projection_dirty_ = true;
++    if (acknowledged_ == sent_ && operations_.empty() && projection_dirty_) {
++      projection_dirty_ = !ApplyProjection();
++      if (projection_dirty_) {
++        SetPhase("failed");
++      }
++    }
++  }
++
++  bool ApplyProjection() {
++    if (!model_->loaded()) {
++      return false;
++    }
++    std::map<std::string, std::vector<const PostImage*>> children;
++    std::map<std::string, const BookmarkNode*> local;
++    std::vector<std::string> roots;
++    bool bar = false, other = false;
++    auto lookup = BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes;
++    for (const auto& [id, node] : projection_) {
++      if (node.root.empty()) {
++        if (node.parent.empty()) {
++          return false;
++        }
++        auto* existing = model_->GetNodeByUuid(node.uuid, lookup);
++        if (existing && (!InScope(existing) || model_->is_permanent_node(existing) ||
++                         existing->is_url() != node.url.has_value())) {
++          return false;
++        }
++        if (existing) {
++          local.emplace(id, existing);
++        }
++        children[node.parent].push_back(&node);
++      } else {
++        if (!node.parent.empty() || node.url) {
++          return false;
++        }
++        if (node.root == "bookmark_bar" && !std::exchange(bar, true)) {
++          local.emplace(id, model_->bookmark_bar_node());
++        } else if (node.root == "other" && !std::exchange(other, true)) {
++          local.emplace(id, model_->other_node());
++        } else {
++          return false;
++        }
++        roots.push_back(id);
++      }
++    }
++    if (!bar || !other) {
++      return false;
++    }
++    // Reachability is checked before changing the model. This also detects
++    // cycles, missing parents, and children of URL nodes.
++    std::vector<std::string> order = roots;
++    for (size_t index = 0; index < order.size(); ++index) {
++      auto found = children.find(order[index]);
++      if (found == children.end()) {
++        continue;
++      }
++      if (projection_.at(order[index]).url) {
++        return false;
++      }
++      auto& siblings = found->second;
++      std::sort(siblings.begin(), siblings.end(), [](auto* a, auto* b) {
++        return std::tie(a->rank, a->uuid) < std::tie(b->rank, b->uuid);
++      });
++      for (const auto* node : siblings) {
++        order.push_back(node->uuid.AsLowercaseString());
++      }
++    }
++    if (order.size() != projection_.size()) {
++      return false;
++    }
++
++    ScopedRemoteUpdateGuard guard(guard_);
++    model_->BeginExtensiveChanges();
++    base::ScopedClosureRunner finish(base::BindOnce(
++        &BookmarkModel::EndExtensiveChanges, base::Unretained(model_.get())));
++    for (size_t index = roots.size(); index < order.size(); ++index) {
++      const auto& id = order[index];
++      const auto& node = projection_.at(id);
++      const auto* parent = local.at(node.parent);
++      auto it = local.find(id);
++      if (it == local.end()) {
++        const auto* child =
++            node.url ? model_->AddURL(parent, parent->children().size(),
++                                      node.title, *node.url, nullptr, std::nullopt, node.uuid)
++                     : model_->AddFolder(parent, parent->children().size(),
++                                         node.title, nullptr, std::nullopt, node.uuid);
++        local.emplace(id, child);
++        continue;
++      }
++      const auto* child = it->second;
++      if (child->parent() != parent) {
++        model_->Move(child, parent, parent->children().size());
++      }
++      if (child->GetTitle() != node.title) {
++        model_->SetTitle(child, node.title, BookmarkEditSource::kOther);
++      }
++      if (node.url && child->url() != *node.url) {
++        model_->SetURL(child, *node.url, BookmarkEditSource::kOther);
++      }
++    }
++    // Move surviving descendants before removing obsolete parents.
++    for (const auto& id : order) {
++      const auto* parent = local.at(id);
++      if (!parent->is_folder()) {
++        continue;
++      }
++      std::vector<const BookmarkNode*> deleted;
++      for (const auto& child : parent->children()) {
++        if (!projection_.contains(Id(child.get()))) {
++          deleted.push_back(child.get());
++        }
++      }
++      for (const auto* child : base::Reversed(deleted)) {
++        model_->Remove(child, BookmarkEditSource::kOther, FROM_HERE);
++      }
++      auto found = children.find(id);
++      if (found == children.end()) {
++        continue;
++      }
++      std::vector<const BookmarkNode*> desired;
++      for (const auto* node : found->second) {
++        desired.push_back(local.at(node->uuid.AsLowercaseString()));
++      }
++      if (!std::ranges::equal(parent->children(), desired, {},
++                              [](const auto& child) { return child.get(); })) {
++        model_->ReorderChildren(parent, desired);
++      }
++    }
++    return true;
++  }
++
++  raw_ptr<BookmarkModel> model_;
++  scoped_refptr<base::SequencedTaskRunner> writer_;
++  base::ScopedObservation<BookmarkModel, bookmarks::BookmarkModelObserver>
++      observation_{this};
++  std::string binding_;
++  std::string phase_ = "inactive";
++  base::RepeatingClosureList listeners_;
++  RemoteApplyState guard_;
++  std::map<std::string, PostImage> projection_;
++  base::ListValue operations_;
++  bool flush_pending_ = false;
++  bool projection_dirty_ = false;
++  int batch_depth_ = 0;
++  int sent_ = 0;
++  int acknowledged_ = 0;
++  SEQUENCE_CHECKER(sequence_);
++  base::WeakPtrFactory<Bridge> weak_{this};
++};
++
++}  // namespace
++
++BookmarkBridge* BookmarkBridge::ForProfile(Profile* profile) {
++  if (!HasBookmarkChannel() || !profile->IsRegularProfile()) {
++    return nullptr;
++  }
++  if (auto* existing = profile->GetUserData(kBridgeKey)) {
++    return static_cast<Bridge*>(existing);
++  }
++  auto* model = BookmarkModelFactory::GetForBrowserContext(profile);
++  auto input = TakeBookmarkInput();
++  if (!model || !input) {
++    return nullptr;
++  }
++  PrefService* prefs = profile->GetPrefs();
++  prefs->SetDefaultPrefValue(bookmarks::prefs::kShowBookmarkBar, base::Value(true));
++  prefs->SetDefaultPrefValue(
++      bookmarks::prefs::kBookmarkBarVisibilityState,
++      base::Value(static_cast<int>(bookmarks::BookmarkBarVisibilityState::kAlwaysShow)));
++  auto bridge = std::make_unique<Bridge>(model, std::move(input));
++  auto* result = bridge.get();
++  profile->SetUserData(kBridgeKey, std::move(bridge));
++  return result;
++}
++
++}  // namespace vanta
+diff --git a/vanta/bookmark_sync/bookmark_bridge.h b/vanta/bookmark_sync/bookmark_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/vanta/bookmark_sync/bookmark_bridge.h
+@@ -0,0 +1,24 @@
++#ifndef VANTA_BOOKMARK_SYNC_BOOKMARK_BRIDGE_H_
++#define VANTA_BOOKMARK_SYNC_BOOKMARK_BRIDGE_H_
++
++#include <string_view>
++
++#include "base/callback_list.h"
++#include "base/functional/callback.h"
++
++class Profile;
++
++namespace vanta {
++
++// Created on the Browser UI sequence and owned by the regular Profile.
++class BookmarkBridge {
++ public:
++  virtual ~BookmarkBridge() = default;
++  static BookmarkBridge* ForProfile(Profile* profile);
++  virtual std::string_view phase() const = 0;
++  virtual base::CallbackListSubscription Subscribe(base::RepeatingClosure) = 0;
++  virtual void Retry() = 0;
++};
++
++}  // namespace vanta
++#endif  // VANTA_BOOKMARK_SYNC_BOOKMARK_BRIDGE_H_
+diff --git a/vanta/bookmark_sync/remote_apply_scope.h b/vanta/bookmark_sync/remote_apply_scope.h
+--- a/vanta/bookmark_sync/remote_apply_scope.h
++++ b/vanta/bookmark_sync/remote_apply_scope.h
+@@ -1,5 +1,7 @@
+ #ifndef VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_
+ #define VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_
++
++#include <functional>
+ 
+ namespace vanta {
+ 
+@@ -9,22 +11,24 @@
+   bool is_applying_remote_update() const { return depth_ != 0; }
+ 
+  private:
+-  friend class RemoteApplyScope;
++  friend class ScopedRemoteUpdateGuard;
+   unsigned depth_ = 0;
+ };
+ 
+-class RemoteApplyScope {
++class ScopedRemoteUpdateGuard {
+  public:
+-  explicit RemoteApplyScope(RemoteApplyState& state) : state_(state) {
+-    ++state_.depth_;
++  explicit ScopedRemoteUpdateGuard(RemoteApplyState& state) : state_(state) {
++    ++state_.get().depth_;
+   }
+-  ~RemoteApplyScope() { --state_.depth_; }
+-  RemoteApplyScope(const RemoteApplyScope&) = delete;
+-  RemoteApplyScope& operator=(const RemoteApplyScope&) = delete;
++  ~ScopedRemoteUpdateGuard() { --state_.get().depth_; }
++  ScopedRemoteUpdateGuard(const ScopedRemoteUpdateGuard&) = delete;
++  ScopedRemoteUpdateGuard& operator=(const ScopedRemoteUpdateGuard&) = delete;
+ 
+  private:
+-  RemoteApplyState& state_;
++  std::reference_wrapper<RemoteApplyState> state_;
+ };
++
++using RemoteApplyScope = ScopedRemoteUpdateGuard;
+ 
+ }  // namespace vanta
+ #endif  // VANTA_BOOKMARK_SYNC_REMOTE_APPLY_SCOPE_H_

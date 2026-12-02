@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Deserialize, uniffi::Record)]
 pub struct SdkConfig {
     pub api_origin: String,
     pub database_path: String,
     pub device_id: String,
 }
-#[derive(Clone, Serialize, uniffi::Enum)]
+#[derive(Clone, Serialize, Deserialize, uniffi::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Windows,
@@ -14,18 +14,19 @@ pub enum Platform {
     Android,
     Ios,
 }
-#[derive(Clone, Serialize, uniffi::Record)]
+#[derive(Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct DeviceInfo {
     pub device_id: String,
     pub platform: Platform,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct AuthSession {
     pub user_id: String,
     pub session_id: String,
     pub expires_at_ms: i64,
 }
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Serialize, uniffi::Enum)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuthState {
     SignedOut,
     Active { session: AuthSession },
@@ -84,25 +85,27 @@ pub enum BookmarkPatchOp {
         right_uuid: Option<String>,
     },
 }
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct BookmarkDelta {
     pub full: bool,
     pub version: i64,
     pub nodes: Vec<BookmarkNodeDto>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum InitialBookmarkChoice {
     Merge,
     ReplaceWithCloud,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct PendingBookmarkIssue {
     pub sequence: i64,
     pub operation: BookmarkPatchOp,
 }
 
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Serialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum SyncPhase {
     Synced,
     Syncing,
@@ -110,7 +113,7 @@ pub enum SyncPhase {
     Failed,
     AwaitingInitialChoice,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct SyncStatus {
     pub scope_id: String,
     pub phase: SyncPhase,
@@ -118,45 +121,49 @@ pub struct SyncStatus {
     pub last_success_ms: Option<i64>,
     pub error_code: Option<i32>,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct SyncResult {
     pub pulled_count: u32,
     pub pushed_count: u32,
     pub conflicts_resolved: u32,
     pub new_version: i64,
 }
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum BookmarkSyncMode {
     AccountShared,
     ProfileIsolated,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ProfileSummary {
     pub id: String,
     pub name: String,
     pub bookmark_sync_mode: BookmarkSyncMode,
 }
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum ProxyScheme {
     Http,
     Https,
     Socks5,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct ProxyConfig {
     pub scheme: ProxyScheme,
     pub host: String,
     pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct ProfileRuntimeConfig {
     pub profile: ProfileSummary,
     pub fingerprint_json: String,
     pub proxy: Option<ProxyConfig>,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Deserialize, uniffi::Record)]
 pub struct UpsertProfileReq {
     pub id: Option<String>,
     pub name: String,
@@ -164,12 +171,13 @@ pub struct UpsertProfileReq {
     pub fingerprint_json: String,
     pub proxy: Option<ProxyConfig>,
 }
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum ExtensionScope {
     Global,
     Profile,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Serialize, uniffi::Record)]
 pub struct ExtensionItem {
     pub id: String,
     pub crx_id: String,

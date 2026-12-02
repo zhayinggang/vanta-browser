@@ -1,7 +1,8 @@
 mod http;
 
 use crate::{
-    auth::{Auth, SessionKey},
+    auth::Auth,
+    lifecycle::{AppState, Binding},
     store::{now_ms, BatchKind, BookmarkScope, BookmarkStore, ScopeState},
     BookmarkDelta, BookmarkNodeDto, BookmarkPatchOp, InitialBookmarkChoice, PendingBookmarkIssue,
     SdkError, SyncEventListener, SyncPhase, SyncResult, SyncStatus,
@@ -22,50 +23,41 @@ use uuid::Uuid;
 
 const MAX_CONFLICT_RETRIES: u8 = 3;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Connection {
-    Online,
-    Offline,
-    Closed,
-}
-
-impl Connection {
-    fn online(self) -> Result<(), SdkError> {
-        match self {
-            Self::Online => Ok(()),
-            Self::Offline => Err(SdkError::NetworkOffline),
-            Self::Closed => Err(SdkError::Closed),
-        }
-    }
-}
-
-async fn disconnected(connection: &mut watch::Receiver<Connection>) -> SdkError {
-    match connection
-        .wait_for(|state| *state != Connection::Online)
-        .await
-    {
-        Ok(state) if *state == Connection::Offline => SdkError::NetworkOffline,
-        _ => SdkError::Closed,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Activity {
     Syncing,
     Failed(SdkError),
 }
 
+#[derive(Clone, Copy)]
+enum Wake {
+    Local,
+    CatchUp,
+    Version(i64),
+}
+
+impl Wake {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::CatchUp, _) | (_, Self::CatchUp) => Self::CatchUp,
+            (Self::Version(a), Self::Version(b)) => Self::Version(a.max(b)),
+            (Self::Local, wake) | (wake, Self::Local) => wake,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Background {
     running: bool,
-    next: Option<(SessionKey, bool)>,
+    next: Option<(Binding, Wake)>,
+    hinted: Option<(Binding, i64)>,
 }
 
 struct ScopeWork {
     // A permit gives each scope one executor while store transactions stay short.
     run: Semaphore,
     background: Mutex<Background>,
-    activity: Mutex<Option<(SessionKey, Activity)>>,
+    activity: Mutex<Option<(Binding, Activity)>>,
 }
 
 impl Default for ScopeWork {
@@ -84,7 +76,7 @@ pub(crate) struct BookmarkSync {
     listener: Arc<dyn SyncEventListener>,
     wire: BookmarkHttp,
     runtime: Handle,
-    connection: watch::Sender<Connection>,
+    app: watch::Receiver<AppState>,
     scopes: Mutex<HashMap<BookmarkScope, Arc<ScopeWork>>>,
 }
 
@@ -95,7 +87,7 @@ impl BookmarkSync {
         listener: Arc<dyn SyncEventListener>,
         client: reqwest::Client,
         origin: &Url,
-        online: bool,
+        app: watch::Receiver<AppState>,
     ) -> Result<Arc<Self>, SdkError> {
         Ok(Arc::new(Self {
             auth,
@@ -103,19 +95,14 @@ impl BookmarkSync {
             listener,
             wire: BookmarkHttp::new(client, origin)?,
             runtime: Handle::current(),
-            connection: watch::channel(if online {
-                Connection::Online
-            } else {
-                Connection::Offline
-            })
-            .0,
+            app,
             scopes: Mutex::new(HashMap::new()),
         }))
     }
 
-    fn scope(&self, session: SessionKey, scope: Uuid) -> BookmarkScope {
+    fn scope(&self, session: Binding, scope: Uuid) -> BookmarkScope {
         BookmarkScope {
-            account: session.user_id,
+            account: session.session.user_id,
             scope,
         }
     }
@@ -130,30 +117,32 @@ impl BookmarkSync {
             .clone())
     }
 
-    fn check_open(&self) -> Result<(), SdkError> {
-        if *self.connection.borrow() == Connection::Closed {
-            Err(SdkError::Closed)
-        } else {
-            Ok(())
+    pub(crate) async fn bind(&self, scope: Uuid) -> Result<Binding, SdkError> {
+        let state = *self.app.borrow();
+        if state.closed {
+            return Err(SdkError::Closed);
         }
-    }
-
-    pub(crate) async fn session(&self) -> Result<SessionKey, SdkError> {
-        self.check_open()?;
-        self.auth.session().await
+        if !state.permits(scope) {
+            return Err(SdkError::InvalidArgument);
+        }
+        let session = Binding::new(state, self.auth.session().await?);
+        self.app.borrow().check(session)?;
+        Ok(session)
     }
 
     async fn read<T: Send + 'static>(
         &self,
-        session: SessionKey,
+        session: Binding,
         read: impl FnOnce(&BookmarkStore) -> Result<T, SdkError> + Send + 'static,
     ) -> Result<T, SdkError> {
-        self.check_open()?;
+        self.app.borrow().check(session)?;
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || read(&store))
             .await
             .map_err(|_| SdkError::Internal)??;
-        if self.session().await? != session {
+        let identity = self.auth.session().await?;
+        self.app.borrow().check(session)?;
+        if identity != session.session {
             return Err(SdkError::Unauthorized);
         }
         Ok(result)
@@ -161,17 +150,15 @@ impl BookmarkSync {
 
     async fn write<T: Send + 'static>(
         &self,
-        session: SessionKey,
+        session: Binding,
         write: impl FnOnce(&BookmarkStore) -> Result<T, SdkError> + Send + 'static,
     ) -> Result<T, SdkError> {
-        self.check_open()?;
+        self.app.borrow().check(session)?;
         let store = self.store.clone();
-        let closed = self.connection.subscribe();
+        let app = self.app.clone();
         self.auth
-            .for_session(session, move || {
-                if *closed.borrow() == Connection::Closed {
-                    return Err(SdkError::Closed);
-                }
+            .for_session(session.session, move || {
+                app.borrow().check(session)?;
                 write(&store)
             })
             .await
@@ -179,17 +166,20 @@ impl BookmarkSync {
 
     async fn commit_projection(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         update: impl FnOnce(&BookmarkStore) -> Result<BookmarkDelta, SdkError> + Send + 'static,
     ) -> Result<(), SdkError> {
         let listener = self.listener.clone();
-        let connection = self.connection.subscribe();
+        let app = self.app.clone();
         self.write(session, move |store| {
             // Auth serializes this work with other commits and account changes.
             // The store has committed and released SQLite before the callback.
             let delta = update(store)?;
-            if *connection.borrow() != Connection::Closed && (delta.full || !delta.nodes.is_empty())
+            let state = *app.borrow();
+            if state.foreground
+                && state.check(session).is_ok()
+                && (delta.full || !delta.nodes.is_empty())
             {
                 listener.on_bookmarks_applied(key.scope.to_string(), delta);
             }
@@ -200,7 +190,7 @@ impl BookmarkSync {
 
     pub(crate) async fn tree(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
     ) -> Result<Vec<BookmarkNodeDto>, SdkError> {
         let key = self.scope(session, scope);
@@ -209,7 +199,7 @@ impl BookmarkSync {
 
     pub(crate) async fn enqueue(
         self: &Arc<Self>,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
         ops: Vec<BookmarkPatchOp>,
     ) -> Result<(), SdkError> {
@@ -221,7 +211,7 @@ impl BookmarkSync {
             store.enqueue_at(key, &ops, now_ms())
         })
         .await?;
-        if let Err(error) = self.schedule(session, key, false) {
+        if let Err(error) = self.schedule(session, key, Wake::Local) {
             if error != SdkError::Closed {
                 return Err(error);
             }
@@ -234,7 +224,7 @@ impl BookmarkSync {
 
     pub(crate) async fn stage_initial(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
         nodes: Vec<BookmarkNodeDto>,
     ) -> Result<bool, SdkError> {
@@ -252,7 +242,7 @@ impl BookmarkSync {
 
     pub(crate) async fn choose_initial(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
         choice: InitialBookmarkChoice,
     ) -> Result<SyncResult, SdkError> {
@@ -266,7 +256,7 @@ impl BookmarkSync {
 
     pub(crate) async fn issues(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
     ) -> Result<Vec<PendingBookmarkIssue>, SdkError> {
         let key = self.scope(session, scope);
@@ -275,7 +265,7 @@ impl BookmarkSync {
 
     pub(crate) async fn resolve_issue(
         self: &Arc<Self>,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
         seq: i64,
         replacement: Option<BookmarkPatchOp>,
@@ -287,13 +277,13 @@ impl BookmarkSync {
         })
         .await?;
         self.set_activity(&work, session, None)?;
-        self.schedule(session, key, false)?;
+        self.schedule(session, key, Wake::Local)?;
         self.publish(session, key).await
     }
 
     pub(crate) async fn run_now(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
     ) -> Result<SyncResult, SdkError> {
         let key = self.scope(session, scope);
@@ -304,7 +294,7 @@ impl BookmarkSync {
 
     pub(crate) async fn status(
         &self,
-        session: SessionKey,
+        session: Binding,
         scope: Uuid,
     ) -> Result<SyncStatus, SdkError> {
         let key = self.scope(session, scope);
@@ -315,7 +305,7 @@ impl BookmarkSync {
 
     fn status_for(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         work: &ScopeWork,
         state: ScopeState,
@@ -323,7 +313,7 @@ impl BookmarkSync {
         let activity = *work.activity.lock().map_err(|_| SdkError::Internal)?;
         let (phase, error_code) = if state.initial == Some(None) {
             (SyncPhase::AwaitingInitialChoice, None)
-        } else if *self.connection.borrow() == Connection::Offline {
+        } else if !self.app.borrow().connected() {
             (SyncPhase::OfflinePending, None)
         } else {
             match activity
@@ -351,7 +341,7 @@ impl BookmarkSync {
     fn set_activity(
         &self,
         work: &ScopeWork,
-        session: SessionKey,
+        session: Binding,
         activity: Option<Activity>,
     ) -> Result<(), SdkError> {
         *work.activity.lock().map_err(|_| SdkError::Internal)? =
@@ -359,62 +349,37 @@ impl BookmarkSync {
         Ok(())
     }
 
-    async fn publish(&self, session: SessionKey, key: BookmarkScope) -> Result<(), SdkError> {
+    async fn publish(&self, session: Binding, key: BookmarkScope) -> Result<(), SdkError> {
         let status = self.status(session, key.scope).await?;
         let listener = self.listener.clone();
-        let connection = self.connection.subscribe();
+        let app = self.app.clone();
         self.auth
-            .for_session(session, move || {
-                if *connection.borrow() == Connection::Closed {
-                    return Err(SdkError::Closed);
+            .for_session(session.session, move || {
+                let state = *app.borrow();
+                state.check(session)?;
+                if state.foreground {
+                    listener.on_sync_status_changed(status);
                 }
-                listener.on_sync_status_changed(status);
                 Ok(())
             })
             .await
     }
 
-    pub(crate) fn close(&self) {
-        self.connection.send_replace(Connection::Closed);
-    }
-
-    pub(crate) fn notify_network_changed(self: &Arc<Self>, online: bool) {
-        let state = if online {
-            Connection::Online
-        } else {
-            Connection::Offline
-        };
-        let changed = self.connection.send_if_modified(|current| {
-            if *current == Connection::Closed {
-                return false;
-            }
-            *current = state;
-            true
-        });
-        if changed {
-            self.resume(true);
-        }
-    }
-
-    pub(crate) fn resume(self: &Arc<Self>, refresh_known_scopes: bool) {
+    pub(crate) fn compensate(self: &Arc<Self>, session: Binding, refresh_known: bool) {
         let sync = self.clone();
         self.runtime.spawn(async move {
-            let Ok(session) = sync.session().await else {
-                return;
-            };
             let Ok(scopes) = sync
-                .read(session, move |store| store.scopes(session.user_id))
+                .read(session, move |store| store.scopes(session.session.user_id))
                 .await
             else {
                 return;
             };
             for scope in scopes {
+                if !sync.app.borrow().permits(scope) {
+                    continue;
+                }
                 let key = sync.scope(session, scope);
-                if *sync.connection.borrow() == Connection::Offline {
-                    let _ = sync.publish(session, key).await;
-                } else if refresh_known_scopes {
-                    let _ = sync.schedule(session, key, true);
-                } else {
+                if !refresh_known {
                     let Ok(state) = sync.read(session, move |store| store.state(key)).await else {
                         continue;
                     };
@@ -422,32 +387,51 @@ impl BookmarkSync {
                         sync.read(session, move |store| store.frozen(key)).await,
                         Ok(Some(_))
                     );
-                    if state.pending_count > 0 || state.initial.flatten().is_some() || has_frozen {
-                        let _ = sync.schedule(session, key, true);
+                    if state.pending_count == 0 && state.initial.flatten().is_none() && !has_frozen
+                    {
+                        continue;
                     }
                 }
+                let _ = sync.schedule(session, key, Wake::CatchUp);
             }
         });
     }
 
+    pub(crate) fn push_hint(self: &Arc<Self>, session: Binding, scope: Uuid, version: i64) {
+        if !self.app.borrow().permits(scope) {
+            return;
+        }
+        let key = self.scope(session, scope);
+        let _ = self.schedule(session, key, Wake::Version(version));
+    }
+
     fn schedule(
         self: &Arc<Self>,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
-        pull: bool,
+        wake: Wake,
     ) -> Result<(), SdkError> {
-        self.check_open()?;
-        if *self.connection.borrow() != Connection::Online {
+        self.app.borrow().check(session)?;
+        if !self.app.borrow().connected() || !self.app.borrow().permits(key.scope) {
             return Ok(());
         }
         let work = self.work(key)?;
         {
             let mut task = work.background.lock().map_err(|_| SdkError::Internal)?;
-            let pull = pull
-                || task
-                    .next
-                    .is_some_and(|(owner, pull)| owner == session && pull);
-            task.next = Some((session, pull));
+            if let Wake::Version(version) = wake {
+                if task
+                    .hinted
+                    .is_some_and(|(owner, maximum)| owner == session && maximum >= version)
+                {
+                    return Ok(());
+                }
+                task.hinted = Some((session, version));
+            }
+            let wake = task
+                .next
+                .filter(|(owner, _)| *owner == session)
+                .map_or(wake, |(_, pending)| pending.merge(wake));
+            task.next = Some((session, wake));
             if task.running {
                 return Ok(());
             }
@@ -466,8 +450,8 @@ impl BookmarkSync {
                     }
                     Err(_) => return,
                 };
-                let Some((session, pull)) = next else { return };
-                let _ = sync.background(session, key, &work, pull).await;
+                let Some((session, wake)) = next else { return };
+                let _ = sync.background(session, key, &work, wake).await;
             }
         });
         Ok(())
@@ -475,27 +459,29 @@ impl BookmarkSync {
 
     async fn background(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         work: &ScopeWork,
-        mut pull: bool,
+        mut wake: Wake,
     ) -> Result<(), SdkError> {
         loop {
-            let mut connection = self.connection.subscribe();
-            connection.borrow().online()?;
-            let state = self.read(session, move |store| store.state(key)).await?;
-            if state.initial == Some(None) {
+            let mut app = self.app.clone();
+            let state = *app.borrow();
+            state.check(session)?;
+            state.network()?;
+            let scope = self.read(session, move |store| store.state(key)).await?;
+            if scope.initial == Some(None) {
                 return Ok(());
             }
-            if !pull {
-                let Some(due) = state.ready_at_ms else {
+            if matches!(wake, Wake::Local) {
+                let Some(due) = scope.ready_at_ms else {
                     return Ok(());
                 };
                 let delay = due.saturating_sub(now_ms());
                 if delay > 0 {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(delay.min(1000) as u64)) => {},
-                        error = disconnected(&mut connection) => return Err(error),
+                        _ = app.wait_for(|current| current.revision != state.revision) => return Ok(()),
                     }
                     continue;
                 }
@@ -516,35 +502,51 @@ impl BookmarkSync {
                 }) {
                     return Ok(());
                 }
-                // A manual sync may have drained the queue while this worker waited.
-                if !pull {
-                    let state = self.read(session, move |store| store.state(key)).await?;
-                    if state.ready_at_ms.is_none() {
-                        return Ok(());
+                let scope = self.read(session, move |store| store.state(key)).await?;
+                match wake {
+                    Wake::Local if scope.ready_at_ms.is_none() => return Ok(()),
+                    Wake::Version(target)
+                        if scope.version >= target
+                            || scope.version == 0
+                                && scope.pending_count == 0
+                                && scope.initial.flatten().is_none() =>
+                    {
+                        return Ok(())
                     }
+                    _ => {}
                 }
-                self.run_cycle(session, key, work, pull).await?;
+                self.run_cycle(session, key, work, !matches!(wake, Wake::Local))
+                    .await?;
             }
-            pull = false;
+            wake = Wake::Local;
         }
     }
 
-    async fn network<T, F, Fut>(&self, session: SessionKey, request: F) -> Result<T, SdkError>
+    async fn network<T, F, Fut>(&self, session: Binding, request: F) -> Result<T, SdkError>
     where
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, SdkError>>,
     {
-        let mut connection = self.connection.subscribe();
-        connection.borrow().online()?;
+        let mut app = self.app.clone();
+        let state = *app.borrow();
+        state.check(session)?;
+        state.network()?;
+        let mut identities = self.auth.sessions();
         tokio::select! {
-            result = self.auth.authorized_for(Some(session), request) => result,
-            error = disconnected(&mut connection) => Err(error),
+            biased;
+            changed = app.wait_for(|current| current.revision != state.revision) => {
+                let current = *changed.map_err(|_| SdkError::Closed)?;
+                current.check(session)?;
+                Err(SdkError::NetworkOffline)
+            }
+            _ = identities.wait_for(|identity| *identity != Some(session.session)) => Err(SdkError::Unauthorized),
+            result = self.auth.authorized_for(Some(session.session), request) => result,
         }
     }
 
     async fn run_cycle(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         work: &ScopeWork,
         force: bool,
@@ -563,7 +565,7 @@ impl BookmarkSync {
 
     async fn synchronize(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         force: bool,
     ) -> Result<SyncResult, SdkError> {
@@ -571,7 +573,8 @@ impl BookmarkSync {
         if state.initial == Some(None) {
             return Err(SdkError::NotReady);
         }
-        self.connection.borrow().online()?;
+        self.app.borrow().check(session)?;
+        self.app.borrow().network()?;
         let mut result = SyncResult {
             pulled_count: 0,
             pushed_count: 0,
@@ -582,7 +585,8 @@ impl BookmarkSync {
         let mut rejections = 0;
         let mut rebalances = 0;
         loop {
-            self.connection.borrow().online()?;
+            self.app.borrow().check(session)?;
+            self.app.borrow().network()?;
             if result.new_version == 0 {
                 self.pull(session, key, &mut result, true, None).await?;
                 pulled = true;
@@ -667,7 +671,7 @@ impl BookmarkSync {
 
     async fn pull(
         &self,
-        session: SessionKey,
+        session: Binding,
         key: BookmarkScope,
         result: &mut SyncResult,
         full: bool,

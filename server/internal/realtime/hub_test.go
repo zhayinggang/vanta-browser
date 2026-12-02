@@ -1,7 +1,10 @@
 package realtime
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"vanta-browser/server/internal/auth"
 	"vanta-browser/server/internal/bookmark"
@@ -33,5 +36,25 @@ func TestAccountAndSourceIsolation(t *testing.T) {
 	h.unsubscribe(peer)
 	if _, stopped := peer.stopped(); !stopped {
 		t.Fatal("subscription still open")
+	}
+}
+
+func TestCloseWaitsForRevokedSocketToExit(t *testing.T) {
+	h := NewHub()
+	sub := h.subscribe(auth.Principal{UserID: "account", SessionID: "session"})
+	h.Revoke([]string{"session"})
+	h.Close()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := h.Wait(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatal("hub reported drained before the revoked handler exited")
+	}
+	h.unsubscribe(sub)
+	h.unsubscribe(sub)
+	h.Close()
+	timeout, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := h.Wait(timeout); err != nil {
+		t.Fatal("hub did not drain after socket exit")
 	}
 }

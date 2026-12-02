@@ -1,0 +1,16 @@
+      "//ui/color",
+      "//ui/compositor",
+      "//ui/gfx",
+      "//ui/gfx/animation",
+      "//ui/native_theme",
+      "//ui/views",
+    ]
+  }
+
+  source_set("avatar_toolbar_button_browser_tests") {
+    testonly = true
+    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+    sources = [ "avatar_toolbar_button_browsertest.cc" ]
+
+    configs += [ "//build/config/compiler:no_exit_time_destructors" ]
+

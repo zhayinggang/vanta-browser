@@ -3,6 +3,18 @@ export interface SyncState {
   phase: SyncPhase;
   pending: number;
   lastSuccessMs: number | null;
+  awaitingInitialChoice?: boolean;
+}
+export type AuthStatus = "signed_out" | "active" | "revoked";
+export interface AuthState {
+  account: string | null;
+  authStatus: AuthStatus;
+}
+export interface SyncStatusEvent {
+  scopeId: string;
+  state: SyncState | null;
+  awaitingInitialChoice?: boolean;
+  revision?: number;
 }
 export interface ProfileSummary {
   id: string;
@@ -13,6 +25,7 @@ export interface Snapshot {
   account: string | null;
   profiles: ProfileSummary[];
   sync: SyncState | null;
+  authStatus?: AuthStatus;
 }
 export type LoginInput =
   | { method: "password"; account: string; password: string }
@@ -46,8 +59,93 @@ export interface ProfileRuntimeInput {
   fingerprint?: ProfilePreferences | null;
   proxy?: ProfileProxy | null;
 }
-export type Request =
-  | { method: "state" | "syncNow" }
+export type CloudPlatform = "windows" | "macos" | "android";
+/** Versioned server configuration. Local renderer startup settings use ProfilePreferences. */
+export interface CloudFingerprint {
+  schema_version: 1;
+  template_id?: string;
+  profile_seed?: string;
+  user_agent?: string;
+  languages?: string[];
+  timezone?: string;
+  platform?: CloudPlatform;
+  locale_source?: "template" | "proxy_region" | "manual";
+  webrtc_policy?: "default" | "proxy_only" | "disabled";
+  screen?: { width: number; height: number; device_pixel_ratio: number; available_width?: number; available_height?: number };
+  client_hints?: { platform?: string; platform_version?: string; architecture?: string; mobile?: boolean; brands?: { brand: string; version: string }[] };
+  graphics?: { canvas_template?: string; webgl_vendor?: string; webgl_renderer?: string; webgpu_template?: string };
+  audio_template?: string;
+  hardware?: { logical_cores?: number; device_memory_gib?: number; max_touch_points?: number };
+  font_families?: string[];
+  location?: { latitude: number; longitude: number };
+  media_devices?: { kind: "audioinput" | "audiooutput" | "videoinput"; device_id: string }[];
+}
+export interface CloudProfile extends ProfileSummary {
+  fingerprint: CloudFingerprint;
+  hasProxy: boolean;
+  updatedAt?: string;
+}
+export interface ProfileTemplateInput {
+  name: string;
+  fingerprint: CloudFingerprint;
+}
+export interface ProfileTemplate extends ProfileTemplateInput {
+  id: string;
+  createdAt?: string;
+}
+export interface CloudProfileInput extends ProfileTemplateInput {
+  id?: string;
+  bookmarkMode: ProfileSummary["bookmarkMode"];
+  proxy: ProfileProxy | null;
+}
+export interface BookmarkNode {
+  id: string;
+  parentId: string | null;
+  rootKind: "bookmark_bar" | "other" | null;
+  nodeType: "folder" | "url";
+  title: string;
+  url: string | null;
+  rankKey: string;
+}
+export type InitialBookmarkChoice = "merge" | "overwrite";
+export interface ExtensionPackage {
+  crxId: string;
+  version: string;
+  sha256: string;
+}
+export interface ExtensionAssignmentInput {
+  id?: string;
+  crxId: string;
+  version: string;
+  scope: "global" | "profile";
+  targetProfileId: string | null;
+  enabled: boolean;
+  autoUpdate: boolean;
+}
+export interface ExtensionAssignment extends ExtensionAssignmentInput, ExtensionPackage { id: string }
+export interface StagedExtension {
+  kind: "unpacked" | "crx";
+  version: string;
+  extensionId: string;
+  sha256: string;
+}
+
+export type CloudRequest =
+  | { method: "listProfiles" | "listProfileTemplates" | "listExtensionPackages" }
+  | { method: "getProfile" | "deleteProfile"; profileId: string }
+  | { method: "saveProfile"; input: CloudProfileInput }
+  | { method: "saveProfileTemplate"; input: ProfileTemplateInput }
+  | { method: "generateProfile"; platform: CloudPlatform; templateId?: string }
+  | { method: "getBookmarkTree" | "listExtensions"; profileId?: string }
+  | { method: "resolveInitialBookmarks"; profileId?: string; choice: InitialBookmarkChoice }
+  | { method: "uploadExtension"; path: string; expectedAccount?: string }
+  | { method: "favoriteExtension"; crxId: string }
+  | { method: "saveExtensionAssignment"; input: ExtensionAssignmentInput }
+  | { method: "deleteExtensionAssignment"; assignmentId: string }
+  | { method: "stageProfileExtension"; profileId: string; assignmentId: string };
+export type Request = CloudRequest
+  | { method: "state" }
+  | { method: "syncNow"; profileId?: string }
   | { method: "startProfile" | "stopProfile" | "profileStatus"; profileId: string }
   | { method: "setProfileRuntime"; profileId: string; input: ProfileRuntimeInput }
   | { method: "login"; input: LoginInput }
@@ -64,15 +162,34 @@ export interface ProfileProcess {
 type FailedReply = { ok: false; error: Failure };
 export type Reply = { ok: true; state: Snapshot; process?: ProfileProcess } | FailedReply;
 export type ProcessReply = { ok: true; state: Snapshot; process: ProfileProcess } | FailedReply;
+export type DataReply<T> = { ok: true; state: Snapshot; data: T } | FailedReply;
 export interface DesktopApi {
   state(): Promise<Reply>;
   login(input: LoginInput): Promise<Reply>;
   requestOtp(target: string): Promise<Reply>;
   logout(clearLocalData: boolean): Promise<Reply>;
-  syncNow(): Promise<Reply>;
+  syncNow(profileId?: string): Promise<Reply>;
   startProfile(profileId: string): Promise<ProcessReply>;
   stopProfile(profileId: string): Promise<ProcessReply>;
   profileStatus(profileId: string): Promise<ProcessReply>;
   setProfileRuntime(profileId: string, input: ProfileRuntimeInput): Promise<Reply>;
+  listProfiles(): Promise<DataReply<ProfileSummary[]>>;
+  getProfile(profileId: string): Promise<DataReply<CloudProfile>>;
+  saveProfile(input: CloudProfileInput): Promise<DataReply<ProfileSummary>>;
+  deleteProfile(profileId: string): Promise<Reply>;
+  listProfileTemplates(): Promise<DataReply<ProfileTemplate[]>>;
+  saveProfileTemplate(input: ProfileTemplateInput): Promise<DataReply<ProfileTemplate>>;
+  generateProfile(platform: CloudPlatform, templateId?: string): Promise<DataReply<CloudFingerprint>>;
+  getBookmarkTree(profileId?: string): Promise<DataReply<BookmarkNode[]>>;
+  resolveInitialBookmarks(choice: InitialBookmarkChoice, profileId?: string): Promise<Reply>;
+  listExtensionPackages(): Promise<DataReply<ExtensionPackage[]>>;
+  listExtensions(profileId?: string): Promise<DataReply<ExtensionAssignment[]>>;
+  uploadExtension(): Promise<DataReply<ExtensionPackage>>;
+  favoriteExtension(crxId: string): Promise<DataReply<ExtensionPackage>>;
+  saveExtensionAssignment(input: ExtensionAssignmentInput): Promise<DataReply<ExtensionAssignment>>;
+  deleteExtensionAssignment(assignmentId: string): Promise<Reply>;
+  stageProfileExtension(profileId: string, assignmentId: string): Promise<DataReply<StagedExtension>>;
+  onAuthStateChanged(listener: (state: AuthState) => void): () => void;
+  onSyncStatusChanged(listener: (event: SyncStatusEvent) => void): () => void;
   onOpenAccount(listener: () => void): () => void;
 }

@@ -15,6 +15,7 @@ import (
 	"vanta-browser/server/internal/auth"
 	"vanta-browser/server/internal/bookmark"
 	"vanta-browser/server/internal/bookmark/repo"
+	"vanta-browser/server/internal/observability"
 )
 
 type Bookmarks struct {
@@ -95,6 +96,7 @@ func (s *Bookmarks) commit(ctx context.Context, userID string, batch bookmark.Ba
 			return err
 		}
 		if prior != nil {
+			observability.MarkReceiptReplay(ctx)
 			if priorHash != digest {
 				return bookmark.ErrBatchIDReused
 			}

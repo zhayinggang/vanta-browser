@@ -1,10 +1,22 @@
 import { useState } from "react";
-import type { ProfileProxy, ProfileRuntimeInput, ProfileSummary, ProfileUserAgent } from "../ipc";
+import type { ProfileRuntimeInput, ProfileSummary } from "../ipc";
+import {
+  DEFAULT_PROFILE_META,
+  validateAndBuildRuntime,
+} from "../profileMeta";
+import type { ProfileLocalMeta, ProfileTemplate } from "../profileMeta";
 
 interface Props {
   initial: ProfileSummary | null;
+  initialMeta: ProfileLocalMeta | null;
   busy: boolean;
-  onSave(profile: ProfileSummary, runtime: ProfileRuntimeInput): Promise<boolean>;
+  onSave(
+    profile: ProfileSummary,
+    runtime: ProfileRuntimeInput,
+    meta: ProfileLocalMeta
+  ): Promise<boolean>;
+  onSaveTemplate(template: ProfileTemplate): void;
+  onCancel(): void;
   onNotify(message: string): void;
 }
 
@@ -36,110 +48,122 @@ function createProfileUuid(): string {
   });
 }
 
-export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
+export function ProfileEditor({
+  initial,
+  initialMeta,
+  busy,
+  onSave,
+  onSaveTemplate,
+  onCancel,
+  onNotify,
+}: Props) {
+  const baseMeta = initialMeta ?? DEFAULT_PROFILE_META;
   const [tab, setTab] = useState<"basic" | "fingerprint" | "isolation">("basic");
+  const [formError, setFormError] = useState("");
   const [name, setName] = useState(initial?.name ?? "US-Store-01");
   const [bookmarkMode, setBookmarkMode] = useState<"account_shared" | "profile_isolated">(
     initial?.bookmarkMode ?? "account_shared"
   );
-  const [seedIdx, setSeedIdx] = useState(0);
-  const [gpuIdx, setGpuIdx] = useState(0);
+  const [seed, setSeed] = useState(baseMeta.seed || SEEDS[0]);
+  const [gpu, setGpu] = useState(baseMeta.gpu || GPUS[0]);
 
   // Real runtime IPC fields (wired to window.vanta.setProfileRuntime)
-  const [proto, setProto] = useState<"direct" | "http" | "https" | "socks5">("direct");
-  const [proxyHost, setProxyHost] = useState("");
-  const [proxyPort, setProxyPort] = useState("8080");
-  const [proxyUser, setProxyUser] = useState("");
+  const [proto, setProto] = useState<"direct" | "http" | "https" | "socks5">(baseMeta.proxyProto);
+  const [proxyHost, setProxyHost] = useState(baseMeta.proxyHost);
+  const [proxyPort, setProxyPort] = useState(baseMeta.proxyPort || "8080");
+  const [proxyUser, setProxyUser] = useState(baseMeta.proxyUser);
   const [proxyPass, setProxyPass] = useState("");
 
-  const [languagesText, setLanguagesText] = useState("en-US, en");
-  const [timezone, setTimezone] = useState("America/Los_Angeles");
-  const [webrtcPolicy, setWebrtcPolicy] = useState<"default" | "proxy_only" | "disabled">("default");
+  const [languagesText, setLanguagesText] = useState(baseMeta.languagesText);
+  const [timezone, setTimezone] = useState(baseMeta.timezone || "America/Los_Angeles");
+  const [webrtcPolicy, setWebrtcPolicy] = useState<"default" | "proxy_only" | "disabled">(
+    baseMeta.webrtcPolicy
+  );
 
-  const [uaEnabled, setUaEnabled] = useState(false);
-  const [uaProductVersion, setUaProductVersion] = useState("1.2.0");
-  const [uaPlatform, setUaPlatform] = useState<"macOS" | "Windows">("macOS");
-  const [uaChromiumMajor, setUaChromiumMajor] = useState("159");
+  const [uaEnabled, setUaEnabled] = useState(baseMeta.uaEnabled);
+  const [uaProductVersion, setUaProductVersion] = useState(baseMeta.uaProductVersion || "1.2.0");
+  const [uaPlatform, setUaPlatform] = useState<"macOS" | "Windows">(baseMeta.uaPlatform);
+  const [uaChromiumMajor, setUaChromiumMajor] = useState(baseMeta.uaChromiumMajor || "159");
 
-  const [fontMode, setFontMode] = useState<"native" | "allowlist" | "empty">("native");
-  const [fontListText, setFontListText] = useState("Helvetica, Menlo");
+  const [fontMode, setFontMode] = useState<"native" | "allowlist" | "empty">(baseMeta.fontMode);
+  const [fontListText, setFontListText] = useState(baseMeta.fontListText);
 
   function randomize() {
-    setSeedIdx(i => (i + 1) % SEEDS.length);
-    setGpuIdx(i => (i + 1) % GPUS.length);
-    onNotify("已基于真实设备指纹库重新生成 Seed 与硬件参数预览。");
+    const nextSeed = SEEDS[(SEEDS.indexOf(seed) + 1) % SEEDS.length];
+    const nextGpu = GPUS[(GPUS.indexOf(gpu) + 1) % GPUS.length];
+    const nextTz = TIMEZONES[(TIMEZONES.indexOf(timezone) + 1) % TIMEZONES.length];
+    setSeed(nextSeed);
+    setGpu(nextGpu);
+    setTimezone(nextTz);
+    setFormError("");
+    onNotify("已基于真实设备指纹库重新生成 Seed、时区与硬件参数预览。");
+  }
+
+  function validateCurrent() {
+    return validateAndBuildRuntime({
+      name,
+      proxyProto: proto,
+      proxyHost,
+      proxyPort,
+      proxyUser,
+      proxyPass,
+      hasProxyPassword: baseMeta.hasProxyPassword,
+      languagesText,
+      timezone,
+      webrtcPolicy,
+      uaEnabled,
+      uaProductVersion,
+      uaPlatform,
+      uaChromiumMajor,
+      fontMode,
+      fontListText,
+      seed,
+      gpu,
+      templateName: baseMeta.templateName,
+    });
   }
 
   async function handleSave() {
-    const cleanName = name.trim() || "未命名环境";
-    const id = initial?.id && initial.id.trim() ? initial.id : createProfileUuid();
-
-    let proxy: ProfileProxy | null = null;
-    if (proto !== "direct") {
-      const host = proxyHost.trim();
-      const port = Number.parseInt(proxyPort.trim(), 10);
-      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-        onNotify("请填写有效的代理主机和端口（1–65535），或将代理协议切回「直连」。");
-        setTab("basic");
-        return;
-      }
-      proxy = {
-        scheme: proto,
-        host,
-        port,
-        username: proxyUser.trim() || null,
-        password: proxyPass || null,
-      };
-    }
-
-    if (webrtcPolicy === "proxy_only" && !proxy) {
-      onNotify("WebRTC「仅代理 (proxy_only)」模式必须先配置代理服务器。");
-      setTab("basic");
+    const result = validateCurrent();
+    if (!result.ok) {
+      setFormError(result.message);
+      setTab(result.tab);
       return;
     }
+    setFormError("");
+    const cleanName = name.trim();
+    const id = initial?.id && initial.id.trim() ? initial.id : createProfileUuid();
+    await onSave({ id, name: cleanName, bookmarkMode }, result.runtime, result.meta);
+  }
 
-    let user_agent: ProfileUserAgent | null = null;
-    if (uaEnabled) {
-      const major = Number.parseInt(uaChromiumMajor.trim(), 10);
-      const pv = uaProductVersion.trim();
-      if (!/^\d+(\.\d+){0,3}$/.test(pv) || !Number.isInteger(major) || major < 1) {
-        onNotify("请填写规范的 Vanta 产品版本号（如 1.2.0）与 Chromium 主版本号（如 159）。");
-        setTab("fingerprint");
-        return;
-      }
-      user_agent = { product_version: pv, platform: uaPlatform, chromium_major: major };
+  function handleSaveAsTemplate() {
+    const result = validateCurrent();
+    if (!result.ok) {
+      setFormError(result.message);
+      setTab(result.tab);
+      return;
     }
-
-    let font_families: string[] | null = null;
-    if (fontMode === "empty") {
-      font_families = [];
-    } else if (fontMode === "allowlist") {
-      font_families = fontListText
-        .split(",")
-        .map(s => s.trim())
-        .filter(Boolean)
-        .slice(0, 64);
-    }
-
-    const languages = languagesText
-      .split(",")
-      .map(s => s.trim())
-      .filter(Boolean)
-      .slice(0, 8);
-
-    const runtime: ProfileRuntimeInput = {
-      fingerprint: {
-        schema_version: 1,
-        languages: languages.length > 0 ? languages : null,
-        timezone: timezone.trim() || null,
-        webrtc_policy: webrtcPolicy,
-        user_agent,
-        font_families,
+    setFormError("");
+    const cleanName = name.trim();
+    const tpl: ProfileTemplate = {
+      id: `tpl-custom-${createProfileUuid().slice(0, 8)}`,
+      name: `${cleanName} 模板`,
+      os: `${result.meta.uaPlatform} · Chromium ${result.meta.uaChromiumMajor}`,
+      hardware: `${result.meta.gpu} · ${result.meta.seed}`,
+      tag: "自定义模板",
+      builtin: false,
+      bookmarkMode,
+      meta: {
+        ...result.meta,
+        proxyProto: "direct",
+        proxyHost: "",
+        proxyPort: "8080",
+        proxyUser: "",
+        hasProxyPassword: false,
+        templateName: `${cleanName} 模板`,
       },
-      proxy,
     };
-
-    await onSave({ id, name: cleanName, bookmarkMode }, runtime);
+    onSaveTemplate(tpl);
   }
 
   const webrtcLabel =
@@ -159,21 +183,38 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
           </p>
         </div>
         <div className="actions-row">
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+            返回列表
+          </button>
           <button type="button" className="btn btn-subtle" onClick={randomize}>
             一键随机生成
           </button>
-          <button
-            type="button"
-            className="btn btn-subtle"
-            onClick={() => onNotify("已保存为环境模板草案（云端持久化将在 T-104 接入）。")}
-          >
+          <button type="button" className="btn btn-subtle" onClick={handleSaveAsTemplate}>
             存为模板
           </button>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSave()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void handleSave()}
+          >
             {busy ? "保存中…" : "保存并写入内核配置"}
           </button>
         </div>
       </div>
+
+      {formError && (
+        <div role="alert" className="error-banner">
+          <span>{formError}</span>
+          <button
+            type="button"
+            className="btn btn-subtle btn-sm"
+            onClick={() => setFormError("")}
+          >
+            关闭提示
+          </button>
+        </div>
+      )}
 
       <div className="grid-3">
         <div className="card-subtle">
@@ -228,7 +269,13 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
           <div className="form-grid">
             <div className="field">
               <label htmlFor="ed-name">环境名称</label>
-              <input id="ed-name" className="input" value={name} onChange={e => setName(e.target.value)} />
+              <input
+                id="ed-name"
+                className="input"
+                maxLength={64}
+                value={name}
+                onChange={e => setName(e.target.value)}
+              />
             </div>
             <div className="field">
               <label htmlFor="ed-proto">代理协议（凭据入 Keychain / DPAPI）</label>
@@ -276,11 +323,16 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="ed-pass">代理密码（可选）</label>
+                  <label htmlFor="ed-pass">代理密码（可选，不落本地明文缓存）</label>
                   <input
                     id="ed-pass"
                     className="input"
                     type="password"
+                    placeholder={
+                      baseMeta.hasProxyPassword
+                        ? "已存凭据库，如需保留或更换请重新输入"
+                        : "留空则免密连接"
+                    }
                     value={proxyPass}
                     onChange={e => setProxyPass(e.target.value)}
                   />
@@ -379,7 +431,7 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
             )}
 
             <div className="field">
-              <label htmlFor="ed-font-mode">Local Font Access 字体白名单（已接实源）</label>
+              <label htmlFor="ed-font-mode">Local Font Access / CSS local() 字体白名单（已接实源）</label>
               <select
                 id="ed-font-mode"
                 className="select"
@@ -388,7 +440,7 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
               >
                 <option value="native">原生字体枚举（默认）</option>
                 <option value="allowlist">按白名单过滤（仅暴露指定字体族）</option>
-                <option value="empty">空白名单（queryLocalFonts 返回空列表）</option>
+                <option value="empty">空白名单（拒绝所有 local() 与 queryLocalFonts）</option>
               </select>
             </div>
 
@@ -407,11 +459,11 @@ export function ProfileEditor({ initial, busy, onSave, onNotify }: Props) {
 
             <div className="field">
               <label htmlFor="ed-seed">环境 Seed（后续 T-402 图形/音频微扰接入）</label>
-              <input id="ed-seed" className="input mono" value={SEEDS[seedIdx]} readOnly />
+              <input id="ed-seed" className="input mono" value={seed} readOnly />
             </div>
             <div className="field">
               <label htmlFor="ed-gpu">WebGL Renderer（后续 T-402 接入）</label>
-              <input id="ed-gpu" className="input mono" value={GPUS[gpuIdx]} readOnly />
+              <input id="ed-gpu" className="input mono" value={gpu} readOnly />
             </div>
           </div>
         )}

@@ -922,7 +922,7 @@ async fn certificates_redirects_and_device_credentials_stay_scoped() {
     let trusted = f.open(true).await;
     let login = f.password(&trusted);
     let request = f.peer.expect(LOGIN).await;
-    request.reply.send(format!("HTTP/1.1 307 Test\r\nLocation: {}{LOGIN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", f.peer.origin)).unwrap();
+    request.respond_raw(format!("HTTP/1.1 307 Test\r\nLocation: {}{LOGIN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", f.peer.origin));
     assert!(matches!(joined(login).await, Err(SdkError::Internal)));
     f.login(&trusted, pair(A, SID_A, "access-a0", "refresh-a0"))
         .await;

@@ -106,7 +106,8 @@ impl BookmarkStore {
             }
         }
         let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+        let schema = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        match schema {
             0 => {
                 tx.execute_batch(include_str!("schema.sql"))?;
                 tx.execute_batch(include_str!("schema_v2.sql"))?;
@@ -123,8 +124,11 @@ impl BookmarkStore {
                     rebuild_overlay(&tx, &[&scope[0], &scope[1]])?;
                 }
             }
-            2 => {}
+            2 | 3 => {}
             _ => return Err(SdkError::StorageIoError),
+        }
+        if schema < 3 {
+            tx.execute_batch(include_str!("schema_v3.sql"))?;
         }
         tx.commit()?;
         let mut readers = Vec::new();
@@ -142,7 +146,10 @@ impl BookmarkStore {
         })
     }
 
-    fn read<T>(&self, op: impl FnOnce(&Connection) -> Result<T, SdkError>) -> Result<T, SdkError> {
+    pub(crate) fn read<T>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T, SdkError>,
+    ) -> Result<T, SdkError> {
         let connection = if self.readers.is_empty() {
             &self.writer
         } else {
@@ -155,7 +162,10 @@ impl BookmarkStore {
         Ok(result)
     }
 
-    fn write<T>(&self, op: impl FnOnce(&Connection) -> Result<T, SdkError>) -> Result<T, SdkError> {
+    pub(crate) fn write<T>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T, SdkError>,
+    ) -> Result<T, SdkError> {
         let mut connection = self.writer.lock().map_err(|_| SdkError::StorageIoError)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = op(&tx)?;
@@ -168,6 +178,8 @@ impl BookmarkStore {
             let account = account.to_string();
             tx.execute("DELETE FROM outbox WHERE account=?1", [&account])?;
             tx.execute("DELETE FROM sync_state WHERE account=?1", [&account])?;
+            tx.execute("DELETE FROM profile_cache WHERE account=?1", [&account])?;
+            tx.execute("DELETE FROM crx_cache WHERE account=?1", [&account])?;
             Ok(())
         })
     }
@@ -974,7 +986,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("future.sqlite");
         let db = Connection::open(&path).unwrap();
-        db.pragma_update(None, "user_version", 3).unwrap();
+        db.pragma_update(None, "user_version", 4).unwrap();
         assert!(matches!(
             BookmarkStore::open(&path),
             Err(SdkError::StorageIoError)
@@ -982,7 +994,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            3
+            4
         );
     }
 }

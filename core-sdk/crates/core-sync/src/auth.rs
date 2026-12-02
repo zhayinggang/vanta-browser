@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
 };
 use url::Url;
@@ -34,7 +34,7 @@ fn now_ms() -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct SessionKey {
     pub(crate) user_id: Uuid,
-    session_id: Uuid,
+    pub(crate) session_id: Uuid,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,7 +63,7 @@ struct Issued {
 }
 
 #[derive(Clone)]
-struct Access {
+pub(crate) struct Access {
     key: SessionKey,
     token: Arc<str>,
     expires_at_ms: i64,
@@ -107,6 +107,7 @@ enum Command {
     ForSession(SessionKey, SessionWork),
     Access(Option<SessionKey>, Option<Access>, Reply<Access>),
     Check(Access, Option<SdkError>, Reply<()>),
+    Revoked(SessionKey, Reply<()>),
     Logout(bool, Reply<()>),
     NetworkChanged(bool),
     Shutdown(Reply<()>),
@@ -122,6 +123,7 @@ enum Job {
 pub(crate) struct Auth {
     commands: mpsc::UnboundedSender<Command>,
     device: Uuid,
+    sessions: watch::Receiver<Option<SessionKey>>,
 }
 
 impl Auth {
@@ -137,6 +139,7 @@ impl Auth {
         let vault = Vault::new(storage, &origin, device);
         let http = AuthHttp::new(origin, client);
         let index = vault.index().await?;
+        let (identity, sessions) = watch::channel(None);
         let mut worker = Worker {
             vault,
             http,
@@ -144,6 +147,7 @@ impl Auth {
             store,
             index,
             active: None,
+            identity,
             online,
             closing: false,
             login_generation: 0,
@@ -161,7 +165,11 @@ impl Auth {
             }
             worker.run(receiver).await;
         });
-        Ok(Self { commands, device })
+        Ok(Self {
+            commands,
+            device,
+            sessions,
+        })
     }
 
     async fn request<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, SdkError> {
@@ -222,6 +230,20 @@ impl Auth {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, SdkError>>,
     {
+        self.authorized_access(session, request)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    pub(crate) async fn authorized_access<T, F, Fut>(
+        &self,
+        session: Option<SessionKey>,
+        request: F,
+    ) -> Result<(T, Access), SdkError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, SdkError>>,
+    {
         let mut access = self
             .request(|reply| Command::Access(session, None, reply))
             .await?;
@@ -233,9 +255,23 @@ impl Auth {
             result = request(access.token.to_string()).await;
         }
         let error = result.as_ref().err().copied();
-        self.request(|reply| Command::Check(access, error, reply))
+        self.request(|reply| Command::Check(access.clone(), error, reply))
             .await?;
-        result
+        result.map(|result| (result, access))
+    }
+
+    pub(crate) fn sessions(&self) -> watch::Receiver<Option<SessionKey>> {
+        self.sessions.clone()
+    }
+
+    pub(crate) async fn renew_rejected(&self, access: Access) -> Result<(), SdkError> {
+        self.request(|reply| Command::Access(Some(access.key), Some(access), reply))
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn session_revoked(&self, session: SessionKey) -> Result<(), SdkError> {
+        self.request(|reply| Command::Revoked(session, reply)).await
     }
 
     pub(crate) async fn session(&self) -> Result<SessionKey, SdkError> {
@@ -282,6 +318,7 @@ struct Worker {
     store: Arc<BookmarkStore>,
     index: SessionIndex,
     active: Option<Active>,
+    identity: watch::Sender<Option<SessionKey>>,
     online: bool,
     closing: bool,
     login_generation: u64,
@@ -306,6 +343,7 @@ impl Worker {
                     access,
                     rejected: false,
                 });
+                self.identity.send_replace(Some(key));
                 AuthState::Active { session }
             }
             Some(_) => {
@@ -334,6 +372,7 @@ impl Worker {
                     match command {
                         Some(Command::Shutdown(reply)) => {
                             self.closing = true;
+                            self.identity.send_replace(None);
                             shutdown = Some(reply);
                             commands.close();
                             while commands.try_recv().is_ok() {}
@@ -393,6 +432,14 @@ impl Worker {
             }
             Command::Check(access, error, reply) => {
                 let result = self.check_access(access, error).await;
+                let _ = reply.send(result);
+            }
+            Command::Revoked(session, reply) => {
+                let result = if self.index.active == Some(session) {
+                    self.revoke(session, SdkError::RefreshTokenRevoked).await
+                } else {
+                    Err(SdkError::Unauthorized)
+                };
                 let _ = reply.send(result);
             }
             Command::Logout(clear, reply) => self.logout(clear, reply).await,
@@ -480,6 +527,7 @@ impl Worker {
             access,
             rejected: false,
         });
+        self.identity.send_replace(Some(key));
         self.emit(AuthState::Active {
             session: session.clone(),
         })
@@ -641,6 +689,7 @@ impl Worker {
 
     async fn detach(&mut self, key: SessionKey) -> Result<(), SdkError> {
         self.active = None;
+        self.identity.send_replace(None);
         self.index.queue_revocation(key);
         if let Err(error) = self.vault.save_index(&self.index).await {
             // If the index could not be replaced, also try to prevent restore
@@ -667,6 +716,7 @@ impl Worker {
         let was_active = self.index.active == Some(key);
         if was_active {
             self.active = None;
+            self.identity.send_replace(None);
         }
         let result = self.erase(key).await;
         if was_active {

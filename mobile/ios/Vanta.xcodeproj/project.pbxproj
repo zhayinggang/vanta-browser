@@ -1,0 +1,385 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A60000000000000000000001 /* CoreHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000011 /* CoreHost.swift */; };
+		A60000000000000000000002 /* VantaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000012 /* VantaApp.swift */; };
+		A60000000000000000000003 /* WebContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000013 /* WebContainer.swift */; };
+		A60000000000000000000004 /* vanta_core.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000014 /* vanta_core.swift */; };
+		A60000000000000000000005 /* VantaCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A60000000000000000000015 /* VantaCore.xcframework */; };
+		A60000000000000000000006 /* BindingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000016 /* BindingTests.swift */; };
+		A60000000000000000000007 /* IsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000017 /* IsolationTests.swift */; };
+		A60000000000000000000008 /* CloudStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6000000000000000000001B /* CloudStream.swift */; };
+		A60000000000000000000009 /* CloudStreamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6000000000000000000001C /* CloudStreamTests.swift */; };
+		A6000000000000000000000A /* Bookmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6000000000000000000001D /* Bookmarks.swift */; };
+		A6000000000000000000000B /* BookmarksPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6000000000000000000001E /* BookmarksPanel.swift */; };
+		A6000000000000000000000C /* BookmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6000000000000000000001F /* BookmarkTests.swift */; };
+		A60500000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A60500000000000000000011 /* Assets.xcassets */; };
+		A60500000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A60500000000000000000012 /* PrivacyInfo.xcprivacy */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A60000000000000000000020 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A60000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A60000000000000000000041;
+			remoteInfo = Vanta;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A60000000000000000000011 /* CoreHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreHost.swift; sourceTree = "<group>"; };
+		A60000000000000000000012 /* VantaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VantaApp.swift; sourceTree = "<group>"; };
+		A60000000000000000000013 /* WebContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebContainer.swift; sourceTree = "<group>"; };
+		A60000000000000000000014 /* vanta_core.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = vanta_core.swift; sourceTree = "<group>"; };
+		A60000000000000000000015 /* VantaCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = VantaCore.xcframework; sourceTree = "<group>"; };
+		A60000000000000000000016 /* BindingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BindingTests.swift; sourceTree = "<group>"; };
+		A60000000000000000000017 /* IsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IsolationTests.swift; sourceTree = "<group>"; };
+		A60000000000000000000018 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A60000000000000000000019 /* Vanta.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vanta.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A6000000000000000000001A /* VantaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VantaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A6000000000000000000001B /* CloudStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStream.swift; sourceTree = "<group>"; };
+		A6000000000000000000001C /* CloudStreamTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStreamTests.swift; sourceTree = "<group>"; };
+		A6000000000000000000001D /* Bookmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bookmarks.swift; sourceTree = "<group>"; };
+		A6000000000000000000001E /* BookmarksPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarksPanel.swift; sourceTree = "<group>"; };
+		A6000000000000000000001F /* BookmarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkTests.swift; sourceTree = "<group>"; };
+		A6000000000000000000002A /* BookmarkSDKBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BookmarkSDKBridge.h; sourceTree = "<group>"; };
+		A60500000000000000000011 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A60500000000000000000012 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A60000000000000000000031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A60000000000000000000005 /* VantaCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000032 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A60000000000000000000021 = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000022 /* Vanta */,
+				A60000000000000000000023 /* VantaTests */,
+				A60000000000000000000024 /* Core SDK */,
+				A60000000000000000000025 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A60000000000000000000022 /* Vanta */ = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000011 /* CoreHost.swift */,
+				A60000000000000000000012 /* VantaApp.swift */,
+				A60000000000000000000013 /* WebContainer.swift */,
+				A6000000000000000000001B /* CloudStream.swift */,
+				A6000000000000000000001D /* Bookmarks.swift */,
+				A6000000000000000000001E /* BookmarksPanel.swift */,
+				A6000000000000000000002A /* BookmarkSDKBridge.h */,
+				A60000000000000000000018 /* Info.plist */,
+				A60500000000000000000011 /* Assets.xcassets */,
+				A60500000000000000000012 /* PrivacyInfo.xcprivacy */,
+			);
+			path = Vanta;
+			sourceTree = "<group>";
+		};
+		A60000000000000000000023 /* VantaTests */ = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000016 /* BindingTests.swift */,
+				A60000000000000000000017 /* IsolationTests.swift */,
+				A6000000000000000000001C /* CloudStreamTests.swift */,
+				A6000000000000000000001F /* BookmarkTests.swift */,
+			);
+			path = VantaTests;
+			sourceTree = "<group>";
+		};
+		A60000000000000000000024 /* Core SDK */ = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000014 /* vanta_core.swift */,
+				A60000000000000000000015 /* VantaCore.xcframework */,
+			);
+			name = "Core SDK";
+			path = "../../core-sdk/target/mobile/ios";
+			sourceTree = SOURCE_ROOT;
+		};
+		A60000000000000000000025 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000019 /* Vanta.app */,
+				A6000000000000000000001A /* VantaTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A60000000000000000000041 /* Vanta */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000062 /* Build configuration list for PBXNativeTarget "Vanta" */;
+			buildPhases = (
+				A60000000000000000000033 /* Sources */,
+				A60000000000000000000031 /* Frameworks */,
+				A60000000000000000000035 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Vanta;
+			productName = Vanta;
+			productReference = A60000000000000000000019 /* Vanta.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A60000000000000000000042 /* VantaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000063 /* Build configuration list for PBXNativeTarget "VantaTests" */;
+			buildPhases = (
+				A60000000000000000000034 /* Sources */,
+				A60000000000000000000032 /* Frameworks */,
+				A60000000000000000000036 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A60000000000000000000043 /* PBXTargetDependency */,
+			);
+			name = VantaTests;
+			productName = VantaTests;
+			productReference = A6000000000000000000001A /* VantaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A60000000000000000000050 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				TargetAttributes = {
+					A60000000000000000000042 = {
+						TestTargetID = A60000000000000000000041;
+					};
+				};
+			};
+			buildConfigurationList = A60000000000000000000061 /* Build configuration list for PBXProject "Vanta" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A60000000000000000000021;
+			productRefGroup = A60000000000000000000025 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A60000000000000000000041 /* Vanta */,
+				A60000000000000000000042 /* VantaTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A60000000000000000000035 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A60500000000000000000001 /* Assets.xcassets in Resources */,
+				A60500000000000000000002 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000036 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A60000000000000000000033 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A60000000000000000000001 /* CoreHost.swift in Sources */,
+				A60000000000000000000002 /* VantaApp.swift in Sources */,
+				A60000000000000000000003 /* WebContainer.swift in Sources */,
+				A60000000000000000000008 /* CloudStream.swift in Sources */,
+				A6000000000000000000000A /* Bookmarks.swift in Sources */,
+				A6000000000000000000000B /* BookmarksPanel.swift in Sources */,
+				A60000000000000000000004 /* vanta_core.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000034 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A60000000000000000000006 /* BindingTests.swift in Sources */,
+				A60000000000000000000007 /* IsolationTests.swift in Sources */,
+				A60000000000000000000009 /* CloudStreamTests.swift in Sources */,
+				A6000000000000000000000C /* BookmarkTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A60000000000000000000043 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A60000000000000000000041 /* Vanta */;
+			targetProxy = A60000000000000000000020 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A60000000000000000000071 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A60000000000000000000072 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A60000000000000000000073 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Vanta/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.vanta.browser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Vanta/BookmarkSDKBridge.h;
+			};
+			name = Debug;
+		};
+		A60000000000000000000074 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Vanta/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.vanta.browser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Vanta/BookmarkSDKBridge.h;
+			};
+			name = Release;
+		};
+		A60000000000000000000075 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.vanta.browser.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Vanta/BookmarkSDKBridge.h;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)/include",
+				);
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vanta.app/Vanta";
+			};
+			name = Debug;
+		};
+		A60000000000000000000076 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.vanta.browser.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Vanta/BookmarkSDKBridge.h;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)/include",
+				);
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vanta.app/Vanta";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A60000000000000000000061 /* Build configuration list for PBXProject "Vanta" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000071 /* Debug */,
+				A60000000000000000000072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000062 /* Build configuration list for PBXNativeTarget "Vanta" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000073 /* Debug */,
+				A60000000000000000000074 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000063 /* Build configuration list for PBXNativeTarget "VantaTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000075 /* Debug */,
+				A60000000000000000000076 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A60000000000000000000050 /* Project object */;
+}

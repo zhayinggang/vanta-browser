@@ -18,6 +18,8 @@ export function Account({ state, busy, onLogin, onOtp, onLogout, onNotify }: Pro
     return <Login busy={busy} onLogin={onLogin} onOtp={onOtp} onNotify={onNotify} />;
   }
 
+  const pendingCount = state.sync?.pending ?? 0;
+
   return (
     <div className="page-stack">
       <div className="page-head">
@@ -29,45 +31,63 @@ export function Account({ state, busy, onLogin, onOtp, onLogout, onNotify }: Pro
         </div>
       </div>
 
-      <section className="card row-between" aria-labelledby="account-title">
-        <div className="stack-sm">
-          <div className="actions-row">
-            <h2 id="account-title" className="card-title">{state.account}</h2>
-            <span className="badge ok">DPAPI / Keychain 已保护</span>
+      <section className="card stack-md" aria-labelledby="account-title">
+        <div className="row-between">
+          <div className="stack-sm">
+            <div className="actions-row">
+              <h2 id="account-title" className="card-title">{state.account}</h2>
+              <span className="badge ok">DPAPI / Keychain 已保护</span>
+              {pendingCount > 0 && (
+                <span className="badge warn">{pendingCount} 项待同步操作</span>
+              )}
+            </div>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={clear}
+                onChange={e => setClear(e.target.checked)}
+              />
+              <span>清除本地账号书签和待同步操作</span>
+            </label>
           </div>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={clear}
-              onChange={e => setClear(e.target.checked)}
-            />
-            <span>清除本地账号书签和待同步操作</span>
-          </label>
-          {clear && !!state.sync?.pending && (
-            <p role="status" className="subtle-text">
-              将清除 {state.sync.pending} 项待同步操作。
-            </p>
-          )}
+          <div className="actions-row">
+            <button
+              type="button"
+              className="btn btn-subtle"
+              onClick={() => onNotify("改密与全设备吊销将在 T-206 / T-301 接线后启用。")}
+            >
+              修改密码
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={async () => {
+                if (await onLogout(clear)) setClear(false);
+              }}
+            >
+              退出登录
+            </button>
+          </div>
         </div>
-        <div className="actions-row">
-          <button
-            type="button"
-            className="btn btn-subtle"
-            onClick={() => onNotify("改密与全设备吊销将在 T-103 接入。")}
-          >
-            修改密码
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            disabled={busy}
-            onClick={async () => {
-              if (await onLogout(clear)) setClear(false);
-            }}
-          >
-            退出登录
-          </button>
-        </div>
+
+        {clear && pendingCount > 0 && (
+          <div role="status" className="warn-banner">
+            <span>
+              退出时将清除本地账号书签缓存，并永久丢弃 {pendingCount} 项待同步操作（云端已同步数据不受影响）。
+            </span>
+          </div>
+        )}
+        {clear && pendingCount === 0 && (
+          <div role="status" className="notice-banner">
+            退出时将清除本地账号书签缓存，云端书签仍安全保留；下次登录需重新选择首次书签处理方式。
+          </div>
+        )}
+        {!clear && pendingCount > 0 && (
+          <div role="status" className="notice-banner">
+            当前有 {pendingCount} 项待同步操作；未勾选清理时将保留本机离线队列，下次登录同一账号后继续上传。
+          </div>
+        )}
       </section>
 
       <section className="card card-flush">

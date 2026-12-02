@@ -1,4 +1,8 @@
-use crate::platform::{atomic_write, browser_environment, private_dir, window_ready};
+use crate::{
+    bookmarks::{BookmarkHost, MAX_FRAME},
+    extensions::{self, ExtensionSource, StagedExtension},
+    platform::{atomic_write, browser_environment, private_dir, window_ready},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -244,6 +248,8 @@ pub struct Profiles {
     #[cfg(unix)]
     supervisor: PathBuf,
     slots: Mutex<HashMap<Uuid, Slot>>,
+    owners: Mutex<()>,
+    bookmarks: Option<BookmarkHost>,
 }
 impl Profiles {
     pub fn new(
@@ -267,10 +273,54 @@ impl Profiles {
             #[cfg(unix)]
             supervisor: _supervisor,
             slots: Mutex::default(),
+            owners: Mutex::default(),
+            bookmarks: None,
         })
+    }
+    pub fn with_bookmarks(mut self, bookmarks: BookmarkHost) -> Self {
+        self.bookmarks = Some(bookmarks);
+        self
     }
     fn slot(&self, id: Uuid) -> Slot {
         self.slots.lock().unwrap().entry(id).or_default().clone()
+    }
+    pub fn has_local_directory(&self, id: Uuid) -> bool {
+        self.root.join(id.to_string()).is_dir()
+    }
+    fn recorded_owner(&self, id: Uuid) -> io::Result<Option<Uuid>> {
+        let path = self.root.join(id.to_string()).join("vanta-cloud-owner");
+        match fs::read_to_string(path) {
+            Ok(value) => Uuid::parse_str(&value).map(Some).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    pub fn allow_profile(&self, id: Uuid, account: Option<Uuid>, claim: bool) -> io::Result<()> {
+        let _owners = self.owners.lock().unwrap();
+        if let Some(owner) = self.recorded_owner(id)? {
+            return if Some(owner) == account {
+                Ok(())
+            } else {
+                Err(crate::platform::denied())
+            };
+        }
+        if claim {
+            let owner = account.ok_or_else(crate::platform::denied)?;
+            let directory = self.root.join(id.to_string());
+            private_dir(&directory)?;
+            atomic_write(
+                &directory.join("vanta-cloud-owner"),
+                owner.to_string().as_bytes(),
+            )?;
+        }
+        Ok(())
+    }
+    pub fn stage_extension(
+        &self,
+        id: Uuid,
+        source: &ExtensionSource,
+    ) -> io::Result<StagedExtension> {
+        extensions::stage(&self.root, id, source)
     }
     pub fn take_account_request(&self) -> bool {
         self.slots.lock().unwrap().values().any(|slot| {
@@ -292,6 +342,18 @@ impl Profiles {
                 guard.is_some() || Arc::strong_count(slot) > 1
             } else {
                 true
+            }
+        });
+    }
+    pub fn stop_inactive_cloud(&self, account: Option<Uuid>) {
+        self.slots.lock().unwrap().iter().for_each(|(id, slot)| {
+            let Ok(mut running) = slot.try_lock() else {
+                return;
+            };
+            if running.is_some()
+                && matches!(self.recorded_owner(*id), Ok(Some(owner)) if Some(owner) != account)
+            {
+                running.take();
             }
         });
     }
@@ -377,18 +439,49 @@ impl Profiles {
         };
         let deadline = started + START_LIMIT;
         if self.mode == Mode::Custom {
-            let stdin = process.child.stdin.take().ok_or_else(invalid)?;
+            let mut stdin = process.child.stdin.take().ok_or_else(invalid)?;
             let stdout = process.child.stdout.take().ok_or_else(invalid)?;
             let (tx, rx) = mpsc::sync_channel(1);
             let account_requested = process.account_requested.clone();
+            let bookmarks = self.bookmarks.clone();
+            let profile_dir = directory.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
-                let result = bootstrap(stdin, &mut reader, id, generation, pid, runtime);
+                let result = bootstrap(
+                    &mut stdin,
+                    &mut reader,
+                    id,
+                    generation,
+                    pid,
+                    runtime,
+                    bookmarks.is_some(),
+                );
+                let negotiated = result.as_ref().copied().unwrap_or(false);
                 let ready = result.is_ok();
-                if tx.send(result).is_ok() && ready {
+                if tx.send(result.map(|_| ())).is_ok() && ready {
+                    let events = if negotiated {
+                        bookmarks.map(|host| host.connect(id, profile_dir, stdin))
+                    } else {
+                        drop(stdin);
+                        None
+                    };
                     let event = json!({"account":generation,"pid":pid});
-                    while frame(&mut reader).is_ok_and(|value| value == event) {
-                        account_requested.store(true, std::sync::atomic::Ordering::Release);
+                    let limit = if events.is_some() { MAX_FRAME } else { 1024 };
+                    while let Ok(mut value) = frame(&mut reader, limit) {
+                        if value == event {
+                            account_requested.store(true, std::sync::atomic::Ordering::Release);
+                            continue;
+                        }
+                        let Some(events) = &events else { break };
+                        if value["generation"] != json!(generation) || value["pid"] != pid {
+                            break;
+                        }
+                        let Ok(bookmark) = serde_json::from_value(value["bookmark"].take()) else {
+                            break;
+                        };
+                        if events.blocking_send(bookmark).is_err() {
+                            break;
+                        }
                     }
                 }
             });
@@ -481,25 +574,28 @@ fn write_proxy_preferences(directory: &Path, runtime: &Runtime, mode: Mode) -> i
     atomic_write(&path, &serde_json::to_vec(&prefs)?)
 }
 
-fn frame(reader: &mut impl BufRead) -> io::Result<Value> {
+fn frame(reader: &mut impl BufRead, limit: usize) -> io::Result<Value> {
     let mut bytes = vec![];
-    reader.take(1025).read_until(b'\n', &mut bytes)?;
-    if bytes.len() > 1024 || bytes.last() != Some(&b'\n') {
+    reader
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.len() > limit || bytes.last() != Some(&b'\n') {
         return Err(invalid());
     }
     Ok(serde_json::from_slice(&bytes)?)
 }
 fn bootstrap(
-    mut input: impl Write,
+    input: &mut impl Write,
     reader: &mut impl BufRead,
     id: Uuid,
     generation: Uuid,
     pid: u32,
     runtime: Runtime,
-) -> io::Result<()> {
+    bookmarks: bool,
+) -> io::Result<bool> {
     // Anonymous inherited pipes are bound to this spawn, without a discoverable secret endpoint.
     let launch = generation.to_string();
-    let hello = frame(reader)?;
+    let hello = frame(reader, 1024)?;
     if hello != json!({"hello": launch, "pid":pid}) {
         return Err(crate::platform::denied());
     }
@@ -522,11 +618,20 @@ fn bootstrap(
             expected[key] = json!(1);
         }
     }
-    serde_json::to_writer(&mut input, &launch_frame)?;
+    if bookmarks {
+        launch_frame["bookmarkBridgeVersion"] = json!(1);
+    }
+    serde_json::to_writer(&mut *input, &launch_frame)?;
     input.write_all(b"\n")?;
-    drop(input);
-    if frame(reader)? != expected {
+    input.flush()?;
+    let mut ready = frame(reader, 1024)?;
+    let received = ready
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("bookmarkBridgeVersion");
+    let negotiated = bookmarks && received == Some(json!(1));
+    if ready != expected || (received.is_some() && !negotiated) {
         return Err(crate::platform::denied());
     }
-    Ok(())
+    Ok(negotiated)
 }

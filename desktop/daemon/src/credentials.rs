@@ -111,10 +111,14 @@ mod tests {
     #[test]
     fn system_store_round_trip() {
         let dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path()).unwrap();
+        let other = Vault::new(other_dir.path()).unwrap();
         let key = uuid::Uuid::new_v4().to_string();
         assert!(vault.get_secret(key.clone()).unwrap().is_none());
         vault.set_secret(key.clone(), vec![0, 42, 255]).unwrap();
+        assert!(other.get_secret(key.clone()).unwrap().is_none());
+        other.delete_secret(key.clone()).unwrap();
         assert_eq!(
             vault.get_secret(key.clone()).unwrap(),
             Some(vec![0, 42, 255])

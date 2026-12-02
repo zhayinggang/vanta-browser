@@ -1,23 +1,39 @@
 import type {
+  AuthState,
+  DataReply,
   DesktopApi,
   Failure,
   ProcessReply,
-  ProfilePreferences,
   ProfileProcess,
-  ProfileProxy,
-  ProfileRuntimeInput,
   Snapshot,
+  SyncStatusEvent,
 } from "../electron/contracts";
 export type {
+  AuthState,
+  AuthStatus,
+  BookmarkNode,
+  CloudFingerprint,
+  CloudPlatform,
+  CloudProfile,
+  CloudProfileInput,
+  DataReply,
+  ExtensionAssignment,
+  ExtensionAssignmentInput,
+  ExtensionPackage,
+  InitialBookmarkChoice,
   LoginInput,
   ProfilePreferences,
   ProfileProcess,
   ProfileProxy,
   ProfileRuntimeInput,
   ProfileSummary,
+  ProfileTemplate as CloudProfileTemplate,
+  ProfileTemplateInput,
   ProfileUserAgent,
   Snapshot,
+  StagedExtension,
   SyncState,
+  SyncStatusEvent,
 } from "../electron/contracts";
 
 declare global {
@@ -69,7 +85,34 @@ export async function invokeProcess(
   return { state: reply.state, process: reply.process };
 }
 
+export async function invokeData<T>(
+  call: (api: DesktopApi) => Promise<DataReply<T>>
+): Promise<{ state: Snapshot; data: T }> {
+  if (!window.vanta) throw Error(messages.unavailable);
+  let reply;
+  try {
+    reply = await call(window.vanta);
+  } catch {
+    throw Error(messages.unavailable);
+  }
+  if (!reply.ok) {
+    if (reply.error === "unauthorized") throw new SessionError(messages.unauthorized);
+    throw Error(messages[reply.error]);
+  }
+  return { state: reply.state, data: reply.data };
+}
+
 export function subscribeOpenAccount(listener: () => void): () => void {
   if (!window.vanta?.onOpenAccount) return () => {};
   return window.vanta.onOpenAccount(listener);
+}
+
+export function subscribeAuthState(listener: (state: AuthState) => void): () => void {
+  if (!window.vanta?.onAuthStateChanged) return () => {};
+  return window.vanta.onAuthStateChanged(listener);
+}
+
+export function subscribeSyncStatus(listener: (event: SyncStatusEvent) => void): () => void {
+  if (!window.vanta?.onSyncStatusChanged) return () => {};
+  return window.vanta.onSyncStatusChanged(listener);
 }

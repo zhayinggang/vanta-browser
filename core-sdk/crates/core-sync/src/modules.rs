@@ -25,6 +25,9 @@ pub trait SdkLifecycle: Send + Sync {
     fn set_app_foreground(&self, foreground: bool) -> Result<(), SdkError>;
     fn notify_network_changed(&self, online: bool) -> Result<(), SdkError>;
     async fn shutdown(&self) -> Result<(), SdkError>;
+    /// Set the active bookmark space of a single-view host, invalidating work
+    /// for the old view. None restores per-scope delivery for multi-view hosts.
+    fn set_bookmark_scope(&self, scope_id: Option<String>) -> Result<(), SdkError>;
 }
 #[uniffi::export]
 #[async_trait::async_trait]
@@ -84,6 +87,8 @@ pub trait BookmarkSyncModule: Send + Sync {
 #[async_trait::async_trait]
 pub trait ProfileModule: Send + Sync {
     async fn list_profiles(&self) -> Result<Vec<ProfileSummary>, SdkError>;
+    /// Sensitive runtime data for the authorized native host. Pass it only over
+    /// protected IPC and keep it out of UI payloads, disk caches, and logs.
     async fn get_profile_payload(
         &self,
         profile_id: String,

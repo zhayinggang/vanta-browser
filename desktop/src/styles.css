@@ -468,6 +468,20 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   font-weight: 500;
 }
 
+.warn-banner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: var(--radius-md);
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
 /* ================= Inputs & Forms ================= */
 .input, .select {
   width: 100%;
@@ -597,9 +611,15 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   background: var(--bg-app);
 }
 
+.profile-row-wrap {
+  border-bottom: 1px solid var(--line-1);
+}
+.profile-row-wrap:last-child { border-bottom: 0; }
+.profile-row-wrap .profile-row { border-bottom: 0; }
+
 .profile-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1.4fr) minmax(130px, 1fr) 150px;
+  grid-template-columns: minmax(200px, 1.3fr) minmax(150px, 1fr) 210px;
   align-items: center;
   gap: 12px;
   padding: 13px 16px;
@@ -607,6 +627,21 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
 }
 .profile-row:last-child { border-bottom: 0; }
 .profile-row:hover { background: var(--bg-subtle); }
+
+.row-error {
+  margin: 0 16px 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
 .profile-row-head {
   background: var(--bg-subtle);
   padding: 9px 16px;
@@ -733,9 +768,89 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
 .subtle-text { font-size: 12px; color: var(--ink-2); }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 .text-ok { color: var(--ok); }
+.stack-xs { display: grid; gap: 3px; }
 .stack-sm { display: grid; gap: 8px; }
 .stack-md { display: grid; gap: 12px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+/* Modals & Dialogs */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 60;
+}
+
+.modal-dialog {
+  width: min(100%, 480px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: var(--bg-app);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  display: grid;
+}
+
+.modal-dialog-lg {
+  width: min(100%, 640px);
+}
+
+.modal-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-body {
+  padding: 18px 20px;
+}
+
+.modal-foot {
+  padding: 14px 20px;
+  border-top: 1px solid var(--line-1);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.choice-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-1);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  align-content: space-between;
+}
+
+.profile-check-list {
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid var(--line-1);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  display: grid;
+  gap: 2px;
+}
+
+.file-input {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
 
 .toast {
   position: fixed;
@@ -754,7 +869,7 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line-1); }
-  .stats-row, .grid-2, .grid-3, .split-2, .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .stats-row, .grid-2, .grid-3, .split-2, .form-grid, .choice-grid { grid-template-columns: minmax(0, 1fr); }
   .profile-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .profile-row-head { display: none; }
 }

@@ -1,9 +1,46 @@
 # iOS 宿主接入
 
-目标 iOS 16+，Swift + WKWebView。当前目录提供依赖真实 UniFFI 类型的 CoreHost 接口。Xcode 工程、上架流程与可选云端串流在 Phase 6。
+应用支持 iOS 16+。打开 `Vanta.xcodeproj` 并选择共享的 `Vanta` scheme。工程直接编译 `core-sdk/target/mobile/ios/vanta_core.swift`，并链接同一份 T-207 产物中的 `VantaCore.xcframework`。当前产物提供 arm64 真机和 Apple Silicon 模拟器切片。
 
-1. 在仓库根运行 `make bindings`。原生库按 `aarch64-apple-ios`（设备）、`aarch64-apple-ios-sim` 和 `x86_64-apple-ios`（模拟器）分别运行 `cargo build --release --locked --lib --target <triple>`。只合并同一模拟器平台的切片。
-2. 将生成的 vanta_coreFFI.h 与 vanta_coreFFI.modulemap（分发为 module.modulemap）放入 Headers。用 `xcodebuild -create-xcframework` 分别传设备和模拟器的 -library/-headers，生成原生 XCFramework。Swift 包装 target 命名为 VantaCore，编入生成的 vanta_core.swift 并链接 XCFramework。宿主 import VantaCore 后调用 connectCore。
-3. 使用 Application Support 私有 SQLite 路径。Keychain 以应用自己的 service/account 保存刷新凭据，按设备可用策略保护。scene 前后台切换调用 lifecycle() 的 setAppForeground，网络变化调用 notifyNetworkChanged，退出时 await shutdown。回调派发 MainActor 后应用树与状态。书签数据和 Outbox 与桌面/Android 共用协议。
-4. iOS 17+ 按环境 UUID 创建标识化持久 WKWebsiteDataStore，并按支持情况配置 proxyConfigurations。iOS 16 使用每环境独立 nonPersistent store。UI 标示临时容器及系统版本的代理限制，禁止回落到共享默认持久存储。对持久隔离或环境代理有硬要求时选择支持的系统或可选远程模式。[WebKit 容器接口](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/init%28foridentifier%3A%29)
-5. 本地轻享模式运行 WebKit，原生书签栏展示两根目录。云端 Chromium/WebRTC 为可选会话适配器，Chrome 扩展在远端执行。地区性替代引擎评估和商店审核在对应发布任务处理。
+产物缺失时，在仓库根目录使用已配置的 Xcode、Android NDK 和 Rust 移动目标重新打包。
+
+```sh
+sh core-sdk/scripts/package-mobile.sh
+```
+
+在 `mobile/ios` 下执行模拟器测试。若本机未安装 iPhone 16，先用 `xcrun simctl list devices available` 查询并替换目标名称。
+
+```sh
+xcodebuild test -scheme Vanta -destination 'platform=iOS Simulator,name=iPhone 16'
+```
+
+可用以下命令检查真机 arm64 切片的构建和链接。安装到真机需要在 Xcode 中选择开发团队并完成签名配置。
+
+```sh
+xcodebuild build -scheme Vanta -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+```
+
+首次连接时输入可信的 HTTPS API 源地址。成功打开 SDK 后保存源地址。应用的私有 SQLite 目录保存书签投影和 Outbox，认证凭据交由系统 Keychain。前后台切换及网络变更由宿主传给 SDK，恢复和吊销事件更新主线程上的会话状态。
+
+iOS 17+ 按 API 源、账号和环境区分命名持久 WebKit 数据存储，并为对应环境应用代理配置。iOS 16 会明确提示临时隔离，每个环境使用独立的非持久存储，要求代理的环境需要 iOS 17+。[WebKit 容器接口](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/init%28foridentifier%3A%29)
+
+## 定制 Chromium 双端联调
+
+从仓库根目录运行。需要已构建的 arm64 定制 Chromium 和桌面 Daemon、已启动的 Docker（本地镜像 `postgres:16-alpine`、`redis:7-alpine`）、Go、Node.js 及可用的 iOS 模拟器。
+
+```sh
+python3 -B mobile/ios/tests/bookmark_desktop.py \
+  --destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
+脚本默认导入 5,000 个节点，使用一次性账号、数据库、TLS 证书和浏览器 Profile 运行完整 `Vanta` 测试，并比较服务端、iOS 和 Chromium 的书签树及持久化水位。可用 `--browser` 和 `--daemon` 指定现成可执行文件。
+
+## iOS 发行预检
+
+从仓库根目录运行无签名归档检查。
+
+```sh
+sh mobile/ios/release/verify.sh
+```
+
+安装 Apple Distribution 证书及私钥和匹配的 App Store Provisioning Profile 后，设置 `VANTA_DEVELOPMENT_TEAM`、`VANTA_PROVISIONING_PROFILE`，用 `--signed` 校验签名并导出本地 IPA。已配置 App Store Connect 应用记录后，再提供 `VANTA_ASC_KEY_ID`、`VANTA_ASC_ISSUER_ID` 和 `VANTA_ASC_KEY_PATH`，用 `--testflight` 执行远端构建验证。远端预检使用 `altool --validate-app`。

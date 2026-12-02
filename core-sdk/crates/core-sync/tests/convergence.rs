@@ -1,18 +1,17 @@
 #[path = "support/bookmarks.rs"]
 mod bookmarks;
+#[path = "support/device.rs"]
+mod device;
 #[path = "support/https.rs"]
 mod https;
 
 use bookmarks::*;
+use device::{key, Device, ACCOUNT, SCOPE};
 use https::{Peer, Request, WAIT};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -20,120 +19,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
-use vanta_core::{
-    store::{BookmarkScope, BookmarkStore},
-    *,
-};
+use vanta_core::*;
 
-const LOGIN: &str = "/api/v1/auth/login";
 const LOGOUT: &str = "/api/v1/auth/logout";
 const SYNC: &str = "/api/v1/bookmarks/sync";
 const REBALANCE: &str = "/api/v1/bookmarks/rebalance";
-const SCOPE: &str = "00000000-0000-0000-0000-000000000000";
-const ACCOUNT: u128 = 98_001;
-
-#[derive(Default)]
-struct Host {
-    vault: Mutex<HashMap<String, Vec<u8>>>,
-    online: AtomicBool,
-    applied: Mutex<Vec<(String, BookmarkDelta)>>,
-}
-impl SecureStorageProvider for Host {
-    fn get_secret(&self, key: String) -> Result<Option<Vec<u8>>, SdkError> {
-        Ok(self.vault.lock().unwrap().get(&key).cloned())
-    }
-    fn set_secret(&self, key: String, value: Vec<u8>) -> Result<(), SdkError> {
-        self.vault.lock().unwrap().insert(key, value);
-        Ok(())
-    }
-    fn delete_secret(&self, key: String) -> Result<(), SdkError> {
-        self.vault.lock().unwrap().remove(&key);
-        Ok(())
-    }
-}
-impl NetworkStateProvider for Host {
-    fn is_online(&self) -> bool {
-        self.online.load(Ordering::Relaxed)
-    }
-}
-impl SyncEventListener for Host {
-    fn on_auth_state_changed(&self, _: AuthState) {}
-    fn on_bookmarks_applied(&self, scope: String, delta: BookmarkDelta) {
-        self.applied.lock().unwrap().push((scope, delta));
-    }
-    fn on_sync_status_changed(&self, _: SyncStatus) {}
-}
-
-struct Device {
-    _dir: tempfile::TempDir,
-    config: SdkConfig,
-    host: Arc<Host>,
-}
-impl Device {
-    fn new(peer: &Peer) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let config = SdkConfig {
-            api_origin: peer.origin.clone(),
-            database_path: dir.path().join("sync.db").to_string_lossy().into_owned(),
-            device_id: Uuid::new_v4().to_string(),
-        };
-        Self {
-            _dir: dir,
-            config,
-            host: Arc::new(Host::default()),
-        }
-    }
-
-    async fn open(&self, peer: &Peer, online: bool) -> Arc<CoreClient> {
-        self.host.online.store(online, Ordering::Relaxed);
-        init_with_root_certificate(
-            self.config.clone(),
-            self.host.clone(),
-            self.host.clone(),
-            self.host.clone(),
-            peer.certificate.clone(),
-        )
-        .await
-        .unwrap()
-    }
-
-    async fn login(&self, peer: &mut Peer, client: &Arc<CoreClient>, account: u128, access: &str) {
-        let auth = client.clone().auth();
-        let device_id = self.config.device_id.clone();
-        let login = task::spawn(async move {
-            auth.login_password(
-                "reader@example.test".into(),
-                "fixture-password".into(),
-                DeviceInfo {
-                    device_id,
-                    platform: Platform::Macos,
-                },
-            )
-            .await
-        });
-        peer.expect(LOGIN).await.respond(200, json!({
-            "user_id": id(account), "session_id": Uuid::new_v4(),
-            "token_type":"Bearer", "access_token":access, "refresh_token":format!("refresh-{access}"),
-            "expires_in":7200, "refresh_expires_in":2592000
-        }));
-        assert_eq!(join(login).await.unwrap().user_id, id(account).to_string());
-    }
-
-    fn store(&self) -> BookmarkStore {
-        BookmarkStore::open(Path::new(&self.config.database_path)).unwrap()
-    }
-
-    fn version(&self) -> i64 {
-        self.store().applied_version(key(ACCOUNT)).unwrap()
-    }
-}
-
-fn key(account: u128) -> BookmarkScope {
-    BookmarkScope {
-        account: id(account),
-        scope: Uuid::nil(),
-    }
-}
 
 fn start(client: &Arc<CoreClient>) -> JoinHandle<Result<SyncResult, SdkError>> {
     let sync = client.clone().bookmarks();

@@ -1,18 +1,25 @@
 import { useState } from "react";
 import type { ProfileProcess, ProfileSummary, Snapshot } from "../ipc";
+import type { ProfileLocalMeta } from "../profileMeta";
 import { SyncStatus } from "../components/SyncStatus";
 
 interface Props {
   state: Snapshot;
   profiles: ProfileSummary[];
+  localProfileIds: Set<string>;
+  profileMeta: Record<string, ProfileLocalMeta>;
   processes: Record<string, ProfileProcess>;
   pendingIds: Record<string, "starting" | "stopping">;
+  profileErrors: Record<string, string>;
   busy: boolean;
+  bookmarkChoicePending: boolean;
+  onOpenBookmarkChoice(): void;
   onLogin(): void;
   onSync(): void;
   onRefresh(): void;
   onCreate(): void;
   onEdit(profile: ProfileSummary): void;
+  onDelete(profile: ProfileSummary): Promise<boolean>;
   onStart(profile: ProfileSummary): void;
   onStop(profile: ProfileSummary): void;
 }
@@ -27,19 +34,26 @@ const syncLabels = {
 export function Profiles({
   state,
   profiles,
+  localProfileIds,
+  profileMeta,
   processes,
   pendingIds,
+  profileErrors,
   busy,
+  bookmarkChoicePending,
+  onOpenBookmarkChoice,
   onLogin,
   onSync,
   onRefresh,
   onCreate,
   onEdit,
+  onDelete,
   onStart,
   onStop,
 }: Props) {
   const [filter, setFilter] = useState<"all" | "running" | "account_shared" | "profile_isolated">("all");
   const [query, setQuery] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<ProfileSummary | null>(null);
 
   const normalized = query.trim().toLowerCase();
   const runningCount = profiles.filter(p => processes[p.id]?.status === "running").length;
@@ -106,6 +120,15 @@ export function Profiles({
         </div>
       </div>
 
+      {state.account && bookmarkChoicePending && (
+        <div role="status" className="warn-banner">
+          <span>待确认首次登录书签处理方式：当前仍保留本地书签树，尚未替换。</span>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={onOpenBookmarkChoice}>
+            立即选择
+          </button>
+        </div>
+      )}
+
       {state.account && <SyncStatus state={state.sync} busy={busy} onSync={onSync} />}
 
       <div className="toolbar">
@@ -151,7 +174,7 @@ export function Profiles({
       <section className="profile-list" aria-labelledby="profiles-title">
         <div className="profile-row profile-row-head">
           <span id="profiles-title">环境名称与进程状态</span>
-          <span>书签同步作用域</span>
+          <span>网络与书签作用域</span>
           <span className="align-right">操作</span>
         </div>
         {visible.length ? (
@@ -159,52 +182,91 @@ export function Profiles({
             const proc = processes[p.id];
             const isRunning = proc?.status === "running";
             const action = pendingIds[p.id];
+            const meta = profileMeta[p.id];
+            const rowErr = profileErrors[p.id];
+            const isLocal = localProfileIds.has(p.id);
+            const proxyText =
+              meta && meta.proxyProto !== "direct" && meta.proxyHost
+                ? `${meta.proxyProto.toUpperCase()} ${meta.proxyHost}:${meta.proxyPort}`
+                : "直连";
+
             return (
-              <div key={p.id} className="profile-row">
-                <div className="env-cell">
-                  <div className="region-box" aria-hidden="true">
-                    {p.name.slice(0, 2).toUpperCase()}
-                  </div>
-                  <div className="user-meta">
-                    <div className="env-name">{p.name}</div>
-                    <div className="env-sub mono">
-                      {isRunning
-                        ? `运行中 · PID ${proc.pid ?? "-"}${proc.readyMs != null ? ` · ${proc.readyMs}ms` : ""}`
-                        : p.id}
+              <div key={p.id} className="profile-row-wrap">
+                <div className="profile-row">
+                  <div className="env-cell">
+                    <div className="region-box" aria-hidden="true">
+                      {p.name.slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="user-meta">
+                      <div className="env-name">{p.name}</div>
+                      <div className="env-sub mono">
+                        {isRunning
+                          ? `运行中 · PID ${proc.pid ?? "-"}${proc.readyMs != null ? ` · 冷启动 ${proc.readyMs} ms` : ""}`
+                          : meta
+                            ? `${meta.timezone} · ${proxyText}`
+                            : p.id}
+                      </div>
                     </div>
                   </div>
+                  <div className="actions-row">
+                    <span className={`badge ${isRunning ? "ok" : ""}`}>
+                      {isRunning ? "运行中" : "已停止"}
+                    </span>
+                    <span className={`badge ${p.bookmarkMode === "account_shared" ? "accent" : ""}`}>
+                      {p.bookmarkMode === "account_shared" ? "账号共享" : "独立书签"}
+                    </span>
+                    {meta && meta.proxyProto !== "direct" && (
+                      <span className="badge">{meta.proxyProto.toUpperCase()}</span>
+                    )}
+                  </div>
+                  <div className="row-end">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${isRunning ? "btn-subtle" : "btn-primary"}`}
+                      disabled={!!action}
+                      onClick={() => (isRunning ? onStop(p) : onStart(p))}
+                    >
+                      {action === "starting"
+                        ? "启动中…"
+                        : action === "stopping"
+                          ? "停止中…"
+                          : isRunning
+                            ? "停止"
+                            : "启动"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => onEdit(p)}
+                    >
+                      配置
+                    </button>
+                    {isLocal && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={isRunning || !!action || busy}
+                        title={isRunning ? "请先停止运行中的环境" : "删除本地环境"}
+                        onClick={() => setConfirmDelete(p)}
+                      >
+                        删除
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="actions-row">
-                  <span className={`badge ${isRunning ? "ok" : ""}`}>
-                    {isRunning ? "运行中" : "已停止"}
-                  </span>
-                  <span className={`badge ${p.bookmarkMode === "account_shared" ? "accent" : ""}`}>
-                    {p.bookmarkMode === "account_shared" ? "账号共享" : "独立书签"}
-                  </span>
-                </div>
-                <div className="row-end">
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${isRunning ? "btn-subtle" : "btn-primary"}`}
-                    disabled={!!action}
-                    onClick={() => (isRunning ? onStop(p) : onStart(p))}
-                  >
-                    {action === "starting"
-                      ? "启动中…"
-                      : action === "stopping"
-                        ? "停止中…"
-                        : isRunning
-                          ? "停止"
-                          : "启动"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => onEdit(p)}
-                  >
-                    配置
-                  </button>
-                </div>
+                {rowErr && (
+                  <div role="alert" className="row-error">
+                    <span>启动或控制失败：{rowErr}</span>
+                    <button
+                      type="button"
+                      className="btn btn-subtle btn-sm"
+                      disabled={!!action}
+                      onClick={() => (isRunning ? onStop(p) : onStart(p))}
+                    >
+                      {isRunning ? "重试停止" : "重试启动"}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })
@@ -214,6 +276,47 @@ export function Profiles({
           </div>
         )}
       </section>
+
+      {confirmDelete && (
+        <div className="modal-backdrop" role="presentation">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-profile-title"
+            className="modal-dialog"
+          >
+            <div className="modal-head">
+              <h2 id="delete-profile-title" className="card-title">确认删除本地环境</h2>
+            </div>
+            <div className="modal-body">
+              <p className="subtle-text">
+                确定删除本地环境「<strong>{confirmDelete.name}</strong>」吗？将同时清除该环境保存在本地凭据库的运行时指纹与代理配置。
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                onClick={() => setConfirmDelete(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={busy}
+                onClick={async () => {
+                  const target = confirmDelete;
+                  const ok = await onDelete(target);
+                  if (ok) setConfirmDelete(null);
+                }}
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
