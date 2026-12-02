@@ -1,0 +1,574 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3134,9 +3134,13 @@
+       command_line->GetSwitchValueASCII(switches::kProcessType);
+   const base::CommandLine& browser_command_line =
+       *base::CommandLine::ForCurrentProcess();
+-  if (process_type == switches::kRendererProcess &&
+-      browser_command_line.HasSwitch("vanta-worker-ua-ch")) {
+-    command_line->AppendSwitch("vanta-worker-ua-ch");
++  if (process_type == switches::kRendererProcess) {
++    for (const char* flag : {"vanta-worker-ua-ch",
++                             "vanta-css-local-font-policy"}) {
++      if (browser_command_line.HasSwitch(flag)) {
++        command_line->AppendSwitch(flag);
++      }
++    }
+   }
+ 
+   static const char* const kCommonSwitchNames[] = {
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -340,6 +340,7 @@
+     "//third_party/blink/public/common",
+     "//third_party/blink/public/common:font_enumeration_table_proto",
+     "//third_party/blink/public/common:preloading_headers",
++    "//third_party/blink/public/mojom/font_access:css_local_font_policy",
+     "//third_party/blink/public/mojom/webnn",
+     "//third_party/blink/public/strings",
+     "//third_party/boringssl",
+diff --git a/content/browser/font_access/font_access_manager.cc b/content/browser/font_access/font_access_manager.cc
+--- a/content/browser/font_access/font_access_manager.cc
++++ b/content/browser/font_access/font_access_manager.cc
+@@ -70,6 +70,19 @@
+                  });
+ }
+ 
++void FontAccessManager::BindCssLocalFontPolicy(
++    mojo::PendingReceiver<blink::mojom::CssLocalFontPolicy> receiver) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  local_font_policy_receivers_.Add(this, std::move(receiver));
++}
++
++void FontAccessManager::GetAllowlist(GetAllowlistCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  font_enumeration_cache_
++      .AsyncCall(&FontEnumerationCache::GetCssLocalFontAllowlist)
++      .Then(std::move(callback));
++}
++
+ void FontAccessManager::EnumerateLocalFonts(
+     EnumerateLocalFontsCallback callback) {
+   CHECK(base::FeatureList::IsEnabled(blink::features::kFontAccess),
+diff --git a/content/browser/font_access/font_access_manager.h b/content/browser/font_access/font_access_manager.h
+--- a/content/browser/font_access/font_access_manager.h
++++ b/content/browser/font_access/font_access_manager.h
+@@ -19,6 +19,7 @@
+ #include "content/public/browser/permission_result.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
++#include "third_party/blink/public/mojom/font_access/css_local_font_policy.mojom.h"
+ #include "third_party/blink/public/mojom/font_access/font_access.mojom.h"
+ 
+ namespace content {
+@@ -43,7 +44,8 @@
+ // * There's one FontAccessManager per StoragePartitionImpl
+ // * Frames are bound to FontAccessManager via a BindingContext.
+ class CONTENT_EXPORT FontAccessManager
+-    : public blink::mojom::FontAccessManager {
++    : public blink::mojom::FontAccessManager,
++      public blink::mojom::CssLocalFontPolicy {
+  public:
+   // Factory method for production instances.
+   static std::unique_ptr<FontAccessManager> Create();
+@@ -72,6 +74,10 @@
+   // blink::mojom::FontAccessManager:
+   void EnumerateLocalFonts(EnumerateLocalFontsCallback callback) override;
+ 
++  void BindCssLocalFontPolicy(
++      mojo::PendingReceiver<blink::mojom::CssLocalFontPolicy> receiver);
++  void GetAllowlist(GetAllowlistCallback callback) override;
++
+   void SkipPrivacyChecksForTesting(bool skip) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+     skip_privacy_checks_for_testing_ = skip;
+@@ -94,6 +100,9 @@
+   mojo::ReceiverSet<blink::mojom::FontAccessManager, BindingContext> receivers_
+       GUARDED_BY_CONTEXT(sequence_checker_);
+ 
++  mojo::ReceiverSet<blink::mojom::CssLocalFontPolicy> local_font_policy_receivers_
++      GUARDED_BY_CONTEXT(sequence_checker_);
++
+   const scoped_refptr<base::TaskRunner> results_task_runner_;
+ 
+   bool skip_privacy_checks_for_testing_ GUARDED_BY_CONTEXT(sequence_checker_) =
+diff --git a/content/browser/font_access/font_enumeration_cache.cc b/content/browser/font_access/font_enumeration_cache.cc
+--- a/content/browser/font_access/font_enumeration_cache.cc
++++ b/content/browser/font_access/font_enumeration_cache.cc
+@@ -9,6 +9,7 @@
+ #include <optional>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/i18n/icubridge/default_icu_locale.h"
+ #include "base/i18n/language_tag.h"
+@@ -68,19 +69,29 @@
+ 
+ FontEnumerationData FontEnumerationCache::GetFontEnumerationData() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  InitializeIfNeeded();
++  return {.status = data_.status, .font_data = data_.font_data.Duplicate()};
++}
+ 
+-  if (!initialized_) {
+-    const base::i18n::LanguageTag locale =
+-        locale_override_.value_or(base::i18n::GetDefaultIcuLocale());
++blink::mojom::CssLocalFontAllowlistPtr
++FontEnumerationCache::GetCssLocalFontAllowlist() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  InitializeIfNeeded();
++  return css_local_font_allowlist_.Clone();
++}
+ 
+-    blink::FontEnumerationTable font_data =
+-        data_source_->GetFonts(std::string(locale.tag_string()));
+-    BuildEnumerationCache(font_data);
+-    initialized_ = true;
++void FontEnumerationCache::InitializeIfNeeded() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (initialized_) {
++    return;
+   }
+ 
+-  CHECK(initialized_, base::NotFatalUntil::M159);
+-  return {.status = data_.status, .font_data = data_.font_data.Duplicate()};
++  const base::i18n::LanguageTag locale =
++      locale_override_.value_or(base::i18n::GetDefaultIcuLocale());
++  blink::FontEnumerationTable font_data =
++      data_source_->GetFonts(std::string(locale.tag_string()));
++  BuildEnumerationCache(font_data);
++  initialized_ = true;
+ }
+ 
+ void FontEnumerationCache::BuildEnumerationCache(
+@@ -99,6 +110,19 @@
+                    return !vanta::IsLocalFontFamilyAllowed(font.family());
+                  }),
+                  fonts->end());
++    auto allowlist = blink::mojom::CssLocalFontAllowlist::New();
++    for (const auto& font : *fonts) {
++      allowlist->families.push_back(font.family());
++      allowlist->names.push_back(font.family());
++      allowlist->names.push_back(font.full_name());
++      allowlist->names.push_back(font.postscript_name());
++    }
++    for (auto* strings : {&allowlist->families, &allowlist->names}) {
++      std::ranges::sort(*strings);
++      auto duplicates = std::ranges::unique(*strings);
++      strings->erase(duplicates.begin(), duplicates.end());
++    }
++    css_local_font_allowlist_ = std::move(allowlist);
+     if (fonts->empty()) {
+       // The same successful empty result used when the user denies access.
+       data_.status = blink::mojom::FontEnumerationStatus::kPermissionDenied;
+diff --git a/content/browser/font_access/font_enumeration_cache.h b/content/browser/font_access/font_enumeration_cache.h
+--- a/content/browser/font_access/font_enumeration_cache.h
++++ b/content/browser/font_access/font_enumeration_cache.h
+@@ -21,6 +21,7 @@
+ #include "base/types/pass_key.h"
+ #include "content/common/content_export.h"
+ #include "third_party/blink/public/common/font_access/font_enumeration_table.pb.h"
++#include "third_party/blink/public/mojom/font_access/css_local_font_policy.mojom.h"
+ #include "third_party/blink/public/mojom/font_access/font_access.mojom.h"
+ 
+ namespace content {
+@@ -64,8 +65,11 @@
+   ~FontEnumerationCache();
+ 
+   FontEnumerationData GetFontEnumerationData();
++  blink::mojom::CssLocalFontAllowlistPtr GetCssLocalFontAllowlist();
+ 
+  private:
++  void InitializeIfNeeded();
++
+   // Build the cache given a properly formed enumeration cache table.
+   void BuildEnumerationCache(blink::FontEnumerationTable& table);
+ 
+@@ -82,6 +86,8 @@
+ 
+   // Valid only if `initialized_` is true.
+   FontEnumerationData data_ GUARDED_BY_CONTEXT(sequence_checker_);
++  blink::mojom::CssLocalFontAllowlistPtr css_local_font_allowlist_
++      GUARDED_BY_CONTEXT(sequence_checker_);
+ };
+ 
+ }  // namespace content
+diff --git a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+--- a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
++++ b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+@@ -68,6 +68,11 @@
+ #include "content/browser/media/video_encode_accelerator_provider_launcher.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#include "content/browser/font_access/font_access_manager.h"
++#include "vanta/fingerprint_engine/profile_preferences.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "content/browser/sandbox_support_impl.h"
+ #include "content/common/sandbox_support.mojom.h"
+@@ -126,6 +131,22 @@
+ 
+ void RenderProcessHostImpl::RegisterMojoInterfaces() {
+   auto registry = std::make_unique<service_manager::BinderRegistry>();
++
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (vanta::HasLocalFontAllowlist()) {
++    AddUIThreadInterface(
++        registry.get(),
++        base::BindRepeating(
++            [](base::WeakPtr<RenderProcessHostImpl> host,
++               mojo::PendingReceiver<blink::mojom::CssLocalFontPolicy> receiver) {
++              if (host) {
++                host->storage_partition_impl_->GetFontAccessManager()
++                    ->BindCssLocalFontPolicy(std::move(receiver));
++              }
++            },
++            instance_weak_factory_.GetWeakPtr()));
++  }
++#endif
+ 
+   registry->AddInterface(base::BindRepeating(
+       [](int rph_id, scoped_refptr<RenderWidgetHelper> helper,
+diff --git a/third_party/blink/public/mojom/font_access/BUILD.gn b/third_party/blink/public/mojom/font_access/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/public/mojom/font_access/BUILD.gn
+@@ -0,0 +1,14 @@
++import("//mojo/public/tools/bindings/mojom.gni")
++
++mojom("css_local_font_policy") {
++  generate_blink = true
++  sources = [ "css_local_font_policy.mojom" ]
++
++  export_class_attribute = "BLINK_COMMON_EXPORT"
++  export_define = "BLINK_COMMON_IMPLEMENTATION=1"
++  export_header = "third_party/blink/public/common/common_export.h"
++
++  export_class_attribute_blink = "PLATFORM_EXPORT"
++  export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
++  export_header_blink = "third_party/blink/renderer/platform/platform_export.h"
++}
+diff --git a/third_party/blink/public/mojom/font_access/css_local_font_policy.mojom b/third_party/blink/public/mojom/font_access/css_local_font_policy.mojom
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/public/mojom/font_access/css_local_font_policy.mojom
+@@ -0,0 +1,14 @@
++module blink.mojom;
++
++// Only names from the user's configured set of families. CSS local() can
++// match a full or a PostScript name, and some platforms also match a family.
++struct CssLocalFontAllowlist {
++  array<string> families;
++  array<string> names;
++};
++
++// Bound to renderers in restricted profiles. This interface never returns
++// the unfiltered inventory or handles to font files.
++interface CssLocalFontPolicy {
++  GetAllowlist() => (CssLocalFontAllowlist? allowlist);
++};
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -434,6 +434,7 @@
+     "//third_party/blink/public:resources",
+     "//third_party/blink/public/common",
+     "//third_party/blink/public/mojom:web_feature_mojo_bindings",
++    "//third_party/blink/public/mojom/font_access:css_local_font_policy_blink",
+     "//third_party/blink/public/strings",
+     "//third_party/blink/public/strings:generate_permission_element_strings_mono_grd",
+     "//third_party/blink/public/strings:permission_element_generated_strings",
+diff --git a/third_party/blink/renderer/core/css/local_font_face_source.cc b/third_party/blink/renderer/core/css/local_font_face_source.cc
+--- a/third_party/blink/renderer/core/css/local_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
+@@ -4,10 +4,17 @@
+ 
+ #include "third_party/blink/renderer/core/css/local_font_face_source.h"
+ 
++#include <string_view>
++
++#include "base/command_line.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "build/build_config.h"
++#include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
++#include "third_party/blink/public/mojom/font_access/css_local_font_policy.mojom-blink.h"
++#include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/core/css/css_custom_font_data.h"
+ #include "third_party/blink/renderer/core/css/css_font_face.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/platform/fonts/bitmap_glyphs_block_list.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+@@ -17,10 +24,135 @@
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ #include "third_party/blink/renderer/platform/fonts/font_unique_name_lookup.h"
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
++#include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
++#include "third_party/blink/renderer/platform/supplementable.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/hash_set.h"
++#include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ 
+ namespace blink {
++namespace {
++
++bool CssLocalFontsRestricted() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      "vanta-css-local-font-policy");
++}
++
++// Each document or worker fetches the immutable, filtered names once. Pending
++// CSS sources use the existing deferred local-font path until the reply.
++class CssLocalFontPolicy final : public GarbageCollected<CssLocalFontPolicy>,
++                                 public Supplement<ExecutionContext> {
++ public:
++  static constexpr char kSupplementName[] = "VantaCssLocalFontPolicy";
++
++  static CssLocalFontPolicy* For(FontSelector* selector) {
++    ExecutionContext* context = selector->GetExecutionContext();
++    if (!context || context->IsContextDestroyed()) {
++      return nullptr;
++    }
++    auto* policy = Supplement<ExecutionContext>::From<CssLocalFontPolicy>(
++        *context);
++    if (!policy) {
++      policy = MakeGarbageCollected<CssLocalFontPolicy>(*context);
++      Supplement<ExecutionContext>::ProvideTo(*context, policy);
++    }
++    return policy;
++  }
++
++  explicit CssLocalFontPolicy(ExecutionContext& context)
++      : Supplement<ExecutionContext>(context), remote_(&context) {}
++
++  bool IsReady() const { return ready_; }
++  bool AllowsName(const String& name) const {
++    return ready_ && !name.empty() && names_.Contains(name.FoldCase());
++  }
++  bool AllowsTypeface(const SkTypeface& typeface) const {
++    SkString family;
++    typeface.getFamilyName(&family);
++    return !family.isEmpty() &&
++           families_.Contains(String::FromUtf8(
++               std::string_view(family.c_str(), family.size())));
++  }
++
++  void WaitForAllowlist(LocalFontFaceSource* source) {
++    waiting_.insert(source);
++    if (remote_.is_bound()) {
++      return;
++    }
++    auto receiver = remote_.BindNewPipeAndPassReceiver(
++        GetSupplementable()->GetTaskRunner(TaskType::kFontLoading));
++    remote_.set_disconnect_handler(
++        BindOnce(&CssLocalFontPolicy::OnAllowlist, WrapWeakPersistent(this),
++                 mojom::blink::CssLocalFontAllowlistPtr()));
++    if (auto* broker = Platform::Current()->GetBrowserInterfaceBroker()) {
++      broker->GetInterface(std::move(receiver));
++    }
++    remote_->GetAllowlist(
++        BindOnce(&CssLocalFontPolicy::OnAllowlist, WrapWeakPersistent(this)));
++  }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(remote_);
++    visitor->Trace(waiting_);
++    Supplement<ExecutionContext>::Trace(visitor);
++  }
++
++ private:
++  void OnAllowlist(mojom::blink::CssLocalFontAllowlistPtr allowlist) {
++    if (allowlist) {
++      for (const String& name : allowlist->names) {
++        if (!name.empty()) {
++          names_.insert(name.FoldCase());
++        }
++      }
++      for (const String& family : allowlist->families) {
++        if (!family.empty()) {
++          families_.insert(family);
++        }
++      }
++    }
++    ready_ = true;
++    remote_.reset();
++    for (const auto& source : waiting_) {
++      if (source) {
++        source->NotifyCssLocalFontPolicyReady();
++      }
++    }
++    waiting_.clear();
++  }
++
++  HeapMojoRemote<mojom::blink::CssLocalFontPolicy> remote_;
++  HeapHashSet<WeakMember<LocalFontFaceSource>> waiting_;
++  HashSet<String> names_;
++  HashSet<String> families_;
++  bool ready_ = false;
++};
++
++const SimpleFontData* LookupLocalFont(const FontDescription& description,
++                                      const AtomicString& name,
++                                      FontSelector* selector) {
++  CssLocalFontPolicy* policy = nullptr;
++  if (CssLocalFontsRestricted()) {
++    policy = CssLocalFontPolicy::For(selector);
++    // Reject disallowed names before the system lookup. Then verify the
++    // resolved family as a name can be shared by more than one installed font.
++    if (!policy || !policy->AllowsName(name)) {
++      return nullptr;
++    }
++  }
++  const SimpleFontData* data = FontCache::Get().GetFontData(
++      description, name, AlternateFontName::kLocalUniqueFace);
++  if (!data || !policy) {
++    return data;
++  }
++  const SkTypeface* typeface = data->PlatformData().Typeface();
++  return typeface && policy->AllowsTypeface(*typeface) ? data : nullptr;
++}
++
++}  // namespace
+ 
+ LocalFontFaceSource::LocalFontFaceSource(CSSFontFace* css_font_face,
+                                          FontSelector* font_selector,
+@@ -32,6 +164,19 @@
+ LocalFontFaceSource::~LocalFontFaceSource() {}
+ 
+ bool LocalFontFaceSource::IsLocalNonBlocking() const {
++  if (CssLocalFontsRestricted()) {
++    auto* policy = CssLocalFontPolicy::For(font_selector_);
++    if (!policy) {
++      return true;
++    }
++    if (!policy->IsReady()) {
++      return false;
++    }
++    if (!policy->AllowsName(font_name_)) {
++      return true;
++    }
++  }
++
+   FontUniqueNameLookup* unique_name_lookup =
+       FontGlobalContext::Get().GetFontUniqueNameLookup();
+   if (!unique_name_lookup) {
+@@ -42,6 +187,10 @@
+ 
+ bool LocalFontFaceSource::IsLocalFontAvailable(
+     const FontDescription& font_description) const {
++  if (CssLocalFontsRestricted()) {
++    return LookupLocalFont(font_description, font_name_, font_selector_) !=
++           nullptr;
++  }
+   // TODO(crbug.com/1025945): Properly handle Windows prior to 10 and Android.
+   bool font_available = FontCache::Get().IsPlatformFontUniqueNameMatchAvailable(
+       font_description, font_name_);
+@@ -105,8 +254,8 @@
+   // potentially doing GMSCore lookups for fonts available through that, mainly
+   // to retrieve and get access to the SkTypeface. This may return nullptr (e.g.
+   // OOM), in which case we want to exit before creating the SkTypeface.
+-  const SimpleFontData* unique_lookup_result = FontCache::Get().GetFontData(
+-      unstyled_description, font_name_, AlternateFontName::kLocalUniqueFace);
++  const SimpleFontData* unique_lookup_result =
++      LookupLocalFont(unstyled_description, font_name_, font_selector_);
+   if (!unique_lookup_result) {
+     return nullptr;
+   }
+@@ -158,6 +307,15 @@
+     return;
+   }
+ 
++  if (CssLocalFontsRestricted()) {
++    auto* policy = CssLocalFontPolicy::For(font_selector_);
++    if (policy && !policy->IsReady()) {
++      policy->WaitForAllowlist(this);
++      face_->DidBeginLoad();
++      return;
++    }
++  }
++
+   FontUniqueNameLookup* unique_name_lookup =
+       FontGlobalContext::Get().GetFontUniqueNameLookup();
+   DCHECK(unique_name_lookup);
+@@ -167,6 +325,14 @@
+   face_->DidBeginLoad();
+ }
+ 
++void LocalFontFaceSource::NotifyCssLocalFontPolicyReady() {
++  if (IsLoaded()) {
++    NotifyFontUniqueNameLookupReady();
++  } else {
++    BeginLoadIfNeeded();
++  }
++}
++
+ void LocalFontFaceSource::NotifyFontUniqueNameLookupReady() {
+   ClearTable();
+ 
+diff --git a/third_party/blink/renderer/core/css/local_font_face_source.h b/third_party/blink/renderer/core/css/local_font_face_source.h
+--- a/third_party/blink/renderer/core/css/local_font_face_source.h
++++ b/third_party/blink/renderer/core/css/local_font_face_source.h
+@@ -47,6 +47,7 @@
+   void Trace(Visitor* visitor) const override;
+ 
+   void NotifyFontUniqueNameLookupReady();
++  void NotifyCssLocalFontPolicyReady();
+ 
+  protected:
+   const SimpleFontData* CreateLoadingFallbackFontData(const FontDescription&);
+diff --git a/vanta/auth_strip/launch_channel.cc b/vanta/auth_strip/launch_channel.cc
+--- a/vanta/auth_strip/launch_channel.cc
++++ b/vanta/auth_strip/launch_channel.cc
+@@ -32,6 +32,7 @@
+   bool ready = false;
+   bool has_preferences = false;
+   bool confirms_webrtc_policy = false;
++  bool confirms_css_local_font_policy = false;
+   bool pending_account = false;
+ };
+ Channel& Get() {
+@@ -94,6 +95,9 @@
+     if (s.confirms_webrtc_policy) {
+       frame.Set("webrtcPolicyVersion", 1);
+     }
++    if (s.confirms_css_local_font_policy) {
++      frame.Set("cssLocalFontPolicyVersion", 1);
++    }
+   }
+   auto encoded = base::WriteJson(frame);
+   if (!encoded) return false;
+@@ -142,6 +146,13 @@
+     }
+     s.confirms_webrtc_policy = true;
+   }
++  if (data->Find("cssLocalFontPolicyVersion")) {
++    if (data->FindInt("cssLocalFontPolicyVersion") != 1 ||
++        !HasLocalFontAllowlist()) {
++      return false;
++    }
++    s.confirms_css_local_font_policy = true;
++  }
+   s.runtime = std::move(*data->FindDict("runtime"));
+   return true;
+ }
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -208,6 +208,9 @@
+     ConfiguredProductVersion() = *product;
+   }
+   LocalFontAllowlist() = std::move(font_allowlist);
++  if (HasLocalFontAllowlist()) {
++    command_line->AppendSwitch("vanta-css-local-font-policy");
++  }
+   // Use ChromeCommandLinePrefStore to feed the existing profile language and
+   // WebRTC preferences into renderer initialization and NetworkContextParams.
+   // Only these public preferences are projected from the inherited snapshot.

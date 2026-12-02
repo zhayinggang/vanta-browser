@@ -30,6 +30,10 @@ key.properties
 *.log
 netlog*.json
 *.dmp
+*.ips
+
+# Local Chromium checkout and generated build output
+/vanta-chromium-build/
 
 # Generated files
 __pycache__/

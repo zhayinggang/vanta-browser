@@ -26,7 +26,7 @@ export interface ProfilePreferences {
   webrtc_policy?: "default" | "proxy_only" | "disabled" | null;
   /** Optional Vanta product identity. The platform and Chromium major must match the running build. */
   user_agent?: ProfileUserAgent | null;
-  /** Permission-gated Local Font Access allowlist. An empty array exposes no families. */
+  /** Limits CSS local() and permission-gated Local Font Access. An empty array blocks both. */
   font_families?: string[] | null;
 }
 export interface ProfileUserAgent {

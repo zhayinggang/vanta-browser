@@ -24,11 +24,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_BROWSER = (
-    Path.home()
-    / "vanta-chromium-build/chromium/src/out/vanta-macos-arm64"
-    / "Chromium.app/Contents/MacOS/Chromium"
-)
 
 SAMPLE = r"""
 async function observe(source) {
@@ -196,15 +191,85 @@ Promise.all([fetch("/worker-redirect?target=self"),
   () => postMessage({finished: true}), error => postMessage({error: error.name}));
 """
 
-FONT_PROBE = r"""
+CSS_FONT_SAMPLE = r"""
+async function cssFontSample() {
+  const sources = {
+    helvetica: 'local("Helvetica Bold")',
+    helveticaAlias: 'local("Helvetica-Bold")',
+    menlo: 'local("Menlo Regular")',
+    menloAlias: 'local("Menlo-Regular")',
+    fallback: 'local("Menlo-Regular"), local("Helvetica-Bold")',
+    missing: 'local("Vanta Matrix Missing Font 73FC")',
+  };
+  const rules = typeof document === "undefined" ? null : document.createElement("style");
+  if (rules) {
+    rules.textContent = Object.entries(sources).map(([name, src]) =>
+      `@font-face { font-family: vanta-matrix-${name}; src: ${src}; }`).join("\n");
+    document.head.append(rules);
+  }
+  try {
+    const results = await Promise.all(Object.entries(sources).map(async ([name, source]) => {
+      const family = "vanta-matrix-" + name;
+      try {
+        const face = rules ? (await document.fonts.load("16px " + family))[0]
+                           : await new FontFace(family, source).load();
+        return [name, face?.status === "loaded"];
+      } catch (error) {
+        if (error.name !== "NetworkError") throw error;
+        return [name, false];
+      }
+    }));
+    return Object.fromEntries(results);
+  } finally {
+    rules?.remove();
+  }
+}
+"""
+
+FONT_PROBE = CSS_FONT_SAMPLE + r"""
+function fontWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker("/font-worker");
+    worker.onmessage = ({data}) => {
+      worker.terminate();
+      resolve(data);
+    };
+    worker.onerror = reject;
+  });
+}
+
+function fontFrame() {
+  return new Promise(resolve => {
+    const frame = document.createElement("iframe");
+    const url = new URL("/font-frame", location.href);
+    url.hostname = "localhost";
+    function receive(event) {
+      if (event.origin !== url.origin || event.source !== frame.contentWindow) return;
+      removeEventListener("message", receive);
+      frame.remove();
+      resolve(event.data);
+    }
+    addEventListener("message", receive);
+    frame.src = url;
+    document.body.append(frame);
+  });
+}
+
 async function report() {
   const allowed = new URL(location.href).searchParams.get("family");
   let permission;
   let result;
   try {
     permission = (await navigator.permissions.query({name: "local-fonts"})).state;
-    const fonts = await window.queryLocalFonts();
-    result = {permission, count: fonts.length, different: fonts.some(font => font.family !== allowed)};
+    let localAccess;
+    try {
+      const fonts = await window.queryLocalFonts();
+      localAccess = {count: fonts.length, different: fonts.some(font => font.family !== allowed)};
+    } catch (error) {
+      localAccess = {error: error.name};
+    }
+    const [main, frame, worker] = await Promise.all([cssFontSample(), fontFrame(), fontWorker()]);
+    result = {permission, localAccess, document: main, frame, worker};
   } catch (error) {
     result = {permission, error: error.name, reason: error.message};
   }
@@ -330,6 +395,15 @@ class ProbeHandler(BaseHTTPRequestHandler):
         elif url.path == "/font-probe":
             self.record(url.path)
             self.send(f"<!doctype html><script>{FONT_PROBE}</script>", "text/html")
+        elif url.path == "/font-frame":
+            origin = json.dumps(self.server.origin)
+            report = (f"const send = value => parent.postMessage(value, {origin});"
+                      "cssFontSample().then(send, error => send({error: error.name}));")
+            self.send(f"<!doctype html><script>{CSS_FONT_SAMPLE}{report}</script>", "text/html")
+        elif url.path == "/font-worker":
+            report = ("cssFontSample().then(value => postMessage(value), "
+                      "error => postMessage({error: error.name}));")
+            self.send(CSS_FONT_SAMPLE + report, "text/javascript")
         elif url.path == "/headers":
             self.send(json.dumps(self.fields()), "application/json", hints=True)
         elif url.path == "/rtc":
@@ -621,6 +695,17 @@ def grant_fixture_font_access(profile, origin):
     path.write_text(json.dumps(prefs))
 
 
+def check_css_fonts(fonts, families, marker):
+    helvetica = families is None or "Helvetica" in families
+    menlo = families is None or "Menlo" in families
+    expected = {"helvetica": helvetica, "helveticaAlias": helvetica, "menlo": menlo,
+                "menloAlias": menlo, "fallback": helvetica or menlo, "missing": False}
+    for context in ("document", "frame", "worker"):
+        observed = fonts[context]
+        require(observed == expected, f"{marker}: CSS local() policy in {context} "
+                f"(expected {expected}, observed {observed})")
+
+
 def media_salt(profile, origin):
     path = profile / "Default/MediaDeviceSalts"
     require(path.is_file(), "no native media salt database")
@@ -733,12 +818,14 @@ def verify_privacy_matrix(browser, daemon):
             require(media_salt(paths[0], server.origin) != media_salt(paths[1], server.origin),
                     "native media pseudonym salts were shared")
 
-            # This second pass uses the same two directories. Site permission is
-            # granted only to the fixture origin so the native cache is tested.
-            for index, config, families in [(0, PROFILES[0], ["Helvetica"]),
+            # Use the same directories and confirm the native positive control
+            # before applying the two different policies and the deny-all case.
+            for index, config, families in [(0, PROFILES[0], None),
+                                            (0, PROFILES[0], ["Helvetica"]),
                                             (1, updated, ["Menlo"]),
                                             (1, updated, [])]:
-                grant_fixture_font_access(paths[index], server.origin)
+                if families is not None:
+                    grant_fixture_font_access(paths[index], server.origin)
                 settings = runtime(config, address)
                 settings["fingerprint"]["font_families"] = families
                 configured = daemon_rpc(root, "setProfileRuntime", profileId=ids[index], input=settings)
@@ -755,11 +842,19 @@ def verify_privacy_matrix(browser, daemon):
                     with server.received:
                         loaded = any(path == "/font-probe" for path, _ in server.requests[offset:])
                     raise RuntimeError(f"{error} (font probe document requested: {loaded})") from error
-                require(fonts.get("permission") == "granted" and not fonts.get("error"),
-                        f"{config.marker}: Local Font Access permission={fonts.get('permission')}, "
+                permission = "prompt" if families is None else "granted"
+                require(fonts.get("permission") == permission and not fonts.get("error"),
+                        f"{config.marker}: font probe permission={fonts.get('permission')}, "
                         f"error={fonts.get('error')}, reason={fonts.get('reason')}")
-                require(bool(fonts["count"]) == bool(families) and not fonts["different"],
-                        f"{config.marker}: exposed font names outside the configured allowlist")
+                local = fonts["localAccess"]
+                if families is None:
+                    require(local == {"error": "SecurityError"},
+                            f"{config.marker}: Local Font Access without permission or activation")
+                else:
+                    require("count" in local and bool(local["count"]) == bool(families)
+                            and not local["different"],
+                            f"{config.marker}: Local Font Access did not enforce the allowlist")
+                check_css_fonts(fonts, families, config.marker)
                 require(daemon_rpc(root, "stopProfile", profileId=ids[index])["ok"],
                         "failed to stop Local Font Access probe")
         finally:
@@ -772,13 +867,15 @@ def verify_privacy_matrix(browser, daemon):
             for profile_id in saved:
                 subprocess.run([daemon, "clear-runtime", profile_id], env=env, check=True, timeout=10,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("Two real custom profiles passed locale, UA and Worker Client Hints, Local Font Access, "
-          "storage, media salts, both WebRTC policies and settings-on-restart checks.")
+    print("Two real custom profiles passed locale, UA and Worker Client Hints, Local Font Access and "
+          "CSS local(), storage, media salts, both WebRTC policies and settings-on-restart checks.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--browser", type=Path, default=os.environ.get("VANTA_BROWSER_BIN") or DEFAULT_BROWSER)
+    browser = os.environ.get("VANTA_BROWSER_BIN") or None
+    parser.add_argument("--browser", type=Path, default=browser, required=browser is None,
+                        help="custom Chromium executable (or set VANTA_BROWSER_BIN)")
     parser.add_argument("--daemon", type=Path, default=os.environ.get("VANTA_DAEMON_BIN") or
                         REPO / "desktop/daemon/target/debug/vanta-daemon")
     args = parser.parse_args()

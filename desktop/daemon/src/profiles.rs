@@ -503,23 +503,28 @@ fn bootstrap(
     if hello != json!({"hello": launch, "pid":pid}) {
         return Err(crate::platform::denied());
     }
-    let configured = runtime.fingerprint.is_some();
-    let requires_webrtc = runtime.requires_webrtc_policy();
     let mut launch_frame =
         json!({"version":1,"profileId":id,"generation":generation,"runtime":runtime});
-    if requires_webrtc {
-        launch_frame["webrtcPolicyVersion"] = json!(1);
+    let mut expected = json!({"ready":launch,"pid":pid});
+    if runtime.fingerprint.is_some() {
+        expected["fingerprintVersion"] = json!(1);
+    }
+    let requires_font_policy = runtime
+        .fingerprint
+        .as_ref()
+        .is_some_and(|profile| profile.font_families.is_some());
+    for (key, required) in [
+        ("webrtcPolicyVersion", runtime.requires_webrtc_policy()),
+        ("cssLocalFontPolicyVersion", requires_font_policy),
+    ] {
+        if required {
+            launch_frame[key] = json!(1);
+            expected[key] = json!(1);
+        }
     }
     serde_json::to_writer(&mut input, &launch_frame)?;
     input.write_all(b"\n")?;
     drop(input);
-    let mut expected = json!({"ready":launch,"pid":pid});
-    if configured {
-        expected["fingerprintVersion"] = json!(1);
-    }
-    if requires_webrtc {
-        expected["webrtcPolicyVersion"] = json!(1);
-    }
     if frame(reader)? != expected {
         return Err(crate::platform::denied());
     }

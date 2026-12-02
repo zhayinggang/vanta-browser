@@ -63,6 +63,9 @@ fn main() {
     if runtime.contains("\"webrtcPolicyVersion\":1") && mode != "legacy-webrtc" {
         flags.push_str(",\"webrtcPolicyVersion\":1");
     }
+    if runtime.contains("\"cssLocalFontPolicyVersion\":1") && mode != "legacy-css-fonts" {
+        flags.push_str(",\"cssLocalFontPolicyVersion\":1");
+    }
     println!("{{\"ready\":\"{id}\",\"pid\":{pid}{flags}}}");
     io::stdout().flush().unwrap();
     println!("{{\"account\":\"{id}\",\"pid\":{pid}}}");

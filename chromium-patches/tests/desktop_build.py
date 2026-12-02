@@ -35,7 +35,9 @@ HOOKS = {
     "chrome/browser/chrome_content_browser_client.cc": ['url->path() == "/people"', "auth_info.is_proxy", "vanta::ProxyCredentials("],
     "chrome/common/BUILD.gn": ['"//vanta/auth_strip:host"'],
     "vanta/auth_strip/BUILD.gn": ['source_set("host")', '"launch_channel.cc"'],
-    "vanta/auth_strip/launch_channel.cc": ['frame.Set("webrtcPolicyVersion", 1)'],
+    "vanta/auth_strip/launch_channel.cc": [
+        'frame.Set("webrtcPolicyVersion", 1)', 'frame.Set("cssLocalFontPolicyVersion", 1)',
+    ],
     "content/browser/browser_interface_binders.cc": [
         'HasSwitch("vanta-p2p-disabled")', "NoOpP2PSocketManager::Create(",
     ],
@@ -60,6 +62,13 @@ HOOKS = {
     ],
     "content/browser/font_access/font_enumeration_cache.cc": [
         "vanta::HasLocalFontAllowlist()", "vanta::IsLocalFontFamilyAllowed(font.family())",
+        "allowlist->names.push_back(font.postscript_name())",
+    ],
+    "content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc": [
+        "vanta::HasLocalFontAllowlist()", "BindCssLocalFontPolicy(std::move(receiver))",
+    ],
+    "third_party/blink/renderer/core/css/local_font_face_source.cc": [
+        "!policy->AllowsName(name)", "policy->AllowsTypeface(*typeface)", "remote_->GetAllowlist(",
     ],
 }
 

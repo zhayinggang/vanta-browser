@@ -204,9 +204,9 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 前置依赖　T-401、T-302
   - 涉及文件　`chromium-patches/patches/fingerprint_engine/series`、`chromium-patches/tests/profile_matrix.py`、`desktop/daemon/src/profiles.rs`、`desktop/electron/{contracts,protocol}.ts`
   - 验收标准　按 PRD §3.2 和 ADD §3.2 核验全部维度、真实设备模板与移动/桌面一致性，覆盖网络、Worker、媒体和跨环境零共享。
-  - 自动验证　`python3 chromium-patches/tests/profile_matrix.py`
-  - 当前进展　macOS arm64 在原热构建树完成增量编译，两真实环境的 `profile_matrix.py` 通过语言、时区、主文档/iframe/专用 Worker 与 HTTP 的 UA 和 Client Hints 一致性、本地字体访问白名单、WebRTC 代理 TCP TURN 与硬禁用、存储和媒体盐值隔离。T-401 三项常规真机回归通过，头像单独复测仍待完成。
-  - 运行时契约　`ProfilePreferences.schema_version` 仍为 `1`，新增可选 `user_agent`（`product_version`、`platform`、`chromium_major`）、`font_families`，并扩展 `webrtc_policy` 的 `disabled` 和 `proxy_only` 行为。保存后重启环境生效。七维余项和验收边界见 `docs/PROGRESS.md`。T-401 其他架构仍待验收，本任务保持 `[/]`。
+  - 自动验证　`python3 -u chromium-patches/tests/profile_matrix.py --browser <Chromium 可执行文件>`
+  - 当前进展　macOS arm64 在原热构建树完成增量编译，两真实环境的 `profile_matrix.py` 通过语言、时区、主文档/iframe/专用 Worker 与 HTTP 的 UA 和 Client Hints 一致性、Local Font Access 与 CSS `local()` 白名单、WebRTC 代理 TCP TURN 与硬禁用、存储和媒体盐值隔离。字体测试覆盖同一字段限制主文档、跨来源 iframe 与专用 Worker，验证全名、PostScript 名、空名单和 CSS 来源回退。T-401 三项常规真机回归通过。
+  - 运行时契约　`ProfilePreferences.schema_version` 仍为 `1`，可选 `user_agent`、`font_families` 和 `webrtc_policy` 保持现有格式。`font_families` 同时约束 CSS `local()` 与有站点权限的字体枚举，保存后重启生效。七维余项和验收边界见 `docs/PROGRESS.md`。T-401 其他架构仍待验收，本任务保持 `[/]`。
 
 - [ ] **T-403 挂接书签观察者与远程应用**
   - 前置依赖　T-401、T-203

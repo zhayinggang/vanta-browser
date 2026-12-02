@@ -211,6 +211,18 @@ fn configured_launch_requires_kernel_acknowledgement() {
     assert!(pool.start(id, runtime.clone()).is_err());
     assert_eq!(pool.status(id).status, "stopped");
     helper_reaped(&path);
+    fs::write(path.join("behavior"), "legacy-css-fonts").unwrap();
+    fs::remove_file(path.join("helper.ready")).unwrap();
+    assert_eq!(pool.start(id, runtime.clone()).unwrap().status, "running");
+    assert_eq!(pool.stop(id).status, "stopped");
+    helper_reaped(&path);
+
+    let mut runtime = runtime;
+    runtime.fingerprint.as_mut().unwrap().font_families = Some(vec![]);
+    fs::remove_file(path.join("helper.ready")).unwrap();
+    assert!(pool.start(id, runtime.clone()).is_err());
+    assert_eq!(pool.status(id).status, "stopped");
+    helper_reaped(&path);
     fs::remove_file(path.join("behavior")).unwrap();
     fs::remove_file(path.join("helper.ready")).unwrap();
     assert_eq!(pool.start(id, runtime).unwrap().status, "running");

@@ -248,12 +248,12 @@ await window.vanta.setProfileRuntime(profileId, {
 
 ### 构建与真机回归
 
-原有 `out/vanta-macos-arm64` 三轮增量构建的端到端命令分别用时 155.09、420.69 和 128.70 秒。每轮均通过 `gn gen --fail-on-unused-args` 和 `autoninja -C out/vanta-macos-arm64 chrome`。已确认最终产物为 `159.0.8154.34`、Mach-O arm64。仍只有一个 Vanta 构建输出目录，最终采样可用空间 18.20 GB（16.95 GiB）。
+原有 `out/vanta-macos-arm64` 三轮增量构建的端到端命令分别用时 155.09、420.69 和 128.70 秒。每轮均通过 `gn gen --fail-on-unused-args` 和 `autoninja -C out/vanta-macos-arm64 chrome`。已确认最终产物为 `159.0.8154.34`、Mach-O arm64。
 
 | 本机执行命令 | 结果 |
 | --- | --- |
-| `python3 chromium-patches/tests/desktop_build.py --suite account --cpu arm64 --src "$HOME/vanta-chromium-build/chromium/src"` | 完整固定版本源码增量构建通过。 |
-| `python3 -u chromium-patches/tests/profile_matrix.py` | 40.61 秒，退出码 0。两个独立可见窗口通过环境隔离、浏览器与请求头一致性、字体权限下的 Helvetica、Menlo 和空白名单，以及运行时仅重启生效。默认模式直连 UDP STUN、UDP TURN 和 TCP TURN 均为阳性。`proxy_only` 三个直连探针为零，代理收到 TCP TURN Allocate。`disabled` 时直连、代理及候选均为零。探针使用本机环回地址。 |
+| `python3 chromium-patches/tests/desktop_build.py --suite account --cpu arm64 --src "$CHROMIUM_SRC"` | 完整固定版本源码增量构建通过。 |
+| `VANTA_BROWSER_BIN="$CHROMIUM_SRC/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium" python3 -u chromium-patches/tests/profile_matrix.py` | 40.61 秒，退出码 0。两个独立可见窗口通过环境隔离、浏览器与请求头一致性、字体权限下的 Helvetica、Menlo 和空白名单，以及运行时仅重启生效。默认模式直连 UDP STUN、UDP TURN 和 TCP TURN 均为阳性。`proxy_only` 三个直连探针为零，代理收到 TCP TURN Allocate。`disabled` 时直连、代理及候选均为零。探针使用本机环回地址。 |
 | `python3 -m unittest discover -s chromium-patches/tests -v`、`make test-patches` | 10/10 通过，另对真实固定版本 blob 运行 `desktop_build.py --suite account --preflight --source-slice` 并通过。 |
 | `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check`、`cargo test --manifest-path desktop/daemon/Cargo.toml`、`cargo build --manifest-path desktop/daemon/Cargo.toml` | 格式、6 项测试与构建通过。覆盖钥匙串、配置校验、旧内核确认失败与进程回收。 |
 | `make test-desktop`、`cd desktop && node --test electron/tests/process.test.cjs` | 类型检查和 Vite 构建通过，桌面协议 3/3、进程与运行时协议 4/4 通过。 |
@@ -261,9 +261,49 @@ await window.vanta.setProfileRuntime(profileId, {
 | 同一真机命令，`VANTA_TEST_AVATAR=1` | 2/3。自动化工具选中了已打开的 Chromium 实例，无法定位本次测试窗口，头像等待超时。恢复条件是在可以明确选中临时测试窗口的会话重跑头像用例。 |
 
 ~~~sh
+CHROMIUM_SRC=/path/to/chromium/src
 export VANTA_BROWSER_MODE=custom
-export VANTA_BROWSER_BIN="$HOME/vanta-chromium-build/chromium/src/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
+export VANTA_BROWSER_BIN="$CHROMIUM_SRC/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
 VANTA_IPC_DIR="$PWD/.local/ipc-custom" pnpm --dir desktop dev
 ~~~
 
 T-402 保持 `[/]`。七维验收还缺 Canvas/WebGL/WebGPU 和 AudioContext 微扰、硬件和屏幕可配置项、CSS `local()` 字体探测、定位及虚拟媒体设备。原生媒体设备盐值与站点权限已核验。保留 Chromium 的标准自动化标记与真实设备和平台身份。当前覆盖专用 Worker 与本机代理路径，共享/服务 Worker 及真实网络 TURN 仍缺验收。桌面主线的未结任务为 T-402 与 T-401 的 macOS x64、Windows x64/arm64，后续架构交给对应构建机。
+
+## 2026-12-02 · T-402 CSS `local()` 字体白名单
+
+`0007-css-local-font-policy.patch` 在 Browser 的字体缓存中过滤系统字体族，并通过独立的 Mojo 接口把获准字体的族名、全名和 PostScript 名发给受限环境。Blink 在本地查找前检查别名，命中后核验实际字体族。策略未收到时走现有异步字体加载，Mojo 断开按空白名单处理。CSS 远程字体与普通系统回退继续使用 Chromium 的现有流程。Local Font Access 仍受站点权限与页面可见性限制。
+
+### ProfileEditor 契约
+
+继续使用 `setProfileRuntime` 和 `ProfilePreferences.schema_version: 1`。`font_families` 是已有字段，显式 `null` 或省略时使用原生行为，`[]` 拒绝所有 CSS `local()` 来源并返回空的 Local Font Access 枚举。非空列表同时约束这两条路径。运行中的环境在重启后应用新策略。调用仍替换完整运行时设置，请一并传入已保存的其他字段。
+
+~~~ts
+await window.vanta.setProfileRuntime(profileId, {
+  ...savedRuntime,
+  fingerprint: {
+    ...savedRuntime.fingerprint,
+    schema_version: 1,
+    font_families: ["Menlo"],
+  },
+})
+~~~
+
+配置了字体白名单的内核启动须在私有握手应答中确认 `cssLocalFontPolicyVersion: 1`。缺少确认时 Daemon 回收进程，调用返回 `unavailable`。无白名单的已有配置兼容只支持上一版契约的内核。启动参数仅转发启用开关，字体配置经私有管道与 Mojo 传递。
+
+### 增量构建和验收
+
+沿用提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 和唯一的 `out/vanta-macos-arm64` 输出目录。补丁队列共 10 个补丁，36 个固定上游 Git blob 通过 SHA-256 与实源预检。首轮 Clang 报告字段访问缺少线程序列注解，已在两个缓存读取入口显式检查序列，并将新接口拆到独立 Mojo 目标。切换到三个本地任务后，复用先前编完的对象继续构建。`Chromium.app` 的版本为 `159.0.8154.34`，可执行文件为 Mach-O arm64。
+
+| 实测命令 | 结果 |
+| --- | --- |
+| `gn gen out/vanta-macos-arm64 --fail-on-unused-args`、`autoninja -C out/vanta-macos-arm64 -local_jobs=3 chrome` | GN 通过。续编与链接完成 348 步，命令耗时 1,700.23 秒。 |
+| `python3 chromium-patches/tests/desktop_build.py --suite account --cpu arm64 --src "$CHROMIUM_SRC"` | 最终标准入口复核通过，39.74 秒，Ninja 确认无需继续编译。 |
+| `VANTA_BROWSER_BIN="$CHROMIUM_SRC/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium" python3 -u chromium-patches/tests/profile_matrix.py` | 60.89 秒，退出码 0。两个真实 `custom` 环境覆盖 CSS `@font-face`、跨来源 iframe、Worker `FontFace`、全名、PostScript 名、回退、空名单，以及现有隐私隔离用例。无站点授权的原生枚举返回 `SecurityError`。 |
+| `python3 -m unittest discover -s chromium-patches/tests -v`、`make test-patches` | 10/10 通过。 |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check`、`cargo test --locked --manifest-path desktop/daemon/Cargo.toml`、`cargo build --locked --manifest-path desktop/daemon/Cargo.toml` | 格式、6 项测试和构建通过，覆盖旧内核下已有配置兼容、缺少 CSS 策略确认时回收和空名单兼容。 |
+| `make test-desktop`、`cd desktop && node --test electron/tests/process.test.cjs` | 类型检查和 Vite 构建通过，桌面协议 3/3、进程与运行时协议 4/4 通过。 |
+| `VANTA_TEST_AVATAR=0 node --test --test-concurrency=1 chromium-patches/tests/account_network.cjs desktop/electron/tests/live-browser.cjs desktop/electron/tests/live-shell.cjs` | 新 `custom` 内核 3/3 通过，耗时 18.48 秒。两个新环境从 IPC 到可见窗口耗时 527 和 643 ms，首次引导、账号 URL、设置页和进程回收正常。 |
+
+T-402 仍为 `[/]`。图形与音频微扰、硬件与屏幕参数覆盖、指定经纬度及虚拟媒体设备仍未交付，设备和平台继续使用原生身份。T-401 仍需 macOS x64 和 Windows x64/arm64 构建机验收。
+
+提交前复跑 `make check`、Electron 进程测试、Daemon 格式检查、锁定依赖测试和构建，均通过。显式传入 macOS arm64 Chromium 路径复跑 `profile_matrix.py --browser`，两个真实环境通过。沿用现有 macOS arm64 产物，下一步继续 T-402 剩余维度与 T-401 其他原生平台验收。
