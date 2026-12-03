@@ -65,6 +65,7 @@ desktop/dist-electron/
 desktop/test-results/
 desktop/playwright-report/
 desktop/daemon/target/
+/dist-package/
 server/bin/
 mobile/android/.gradle/
 mobile/android/local.properties
