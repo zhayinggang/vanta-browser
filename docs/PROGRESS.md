@@ -840,3 +840,64 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 ## 2026-12-03 · 提交前复核
 
 `make test-desktop-mcp`、桌面云端联调（7/7）和 `make test-patches`（10/10）均通过。含授权密钥的本地 MCP 配置由 Git 忽略，部署与构建机明细留在本地。T-501 仍需 Android 10+ ARM64 真机安装及宿主验收。
+
+## 2026-12-03 · VM1 桌面联调与 T-501 Android 真机复测
+
+### VM1 · Mac 桌面管理端
+
+- 确认 CA 位于 Git 忽略目录 `.local/tls/`。修正本机到测试后端的连通性后，按原 HTTPS 源验证 CA 链和 IP。将 TLS 版本固定为 1.3 后，`GET /healthz` 返回 200、响应为 `{"status":"ok"}`，匿名 `GET /api/v1/profiles` 返回 401。
+- `make test-desktop` 通过类型检查、构建和 3 项基础测试，`node --test desktop/electron/tests/process.test.cjs` 通过 10/10。使用当前构建、指定 CA、`VANTA_BROWSER_MODE=custom` 和原始 ARM64 构建目录的 `Chromium.app`。在隔离的 Electron 实窗测试并保存 VM1 地址，重启后恢复成功。退出后确认 Daemon 停止及临时目录删除。
+- 同一套构建运行 `cd desktop && node --test --test-concurrency=1 electron/tests/live-browser.cjs electron/tests/live-shell.cjs` 通过 2/2。定制 Chromium `159.0.8154.34` 本地双环境的代理隔离、实窗启动和进程回收通过。
+- 用保留测试域请求 `POST /api/v1/auth/otp`，实测返回 503 `unavailable`。桌面注册入口仍是占位交互。部署机访问在该轮尚未授权。VM1 测试账号创建和清理均为零条。待在本机终端授权 SSH 后，继续受控测试验证码与账号登录、云环境及书签双向同步、退出清理和 VM1 日志检查。真实验证码投递需可用的投递网关。
+
+### T-501 · Android 15 ARM64 真机
+
+- `adb devices -l` 识别到已授权的 USB 真机，`adb -d shell getprop` 确认 Android 15（API 35）、`arm64-v8a`。Mac 用 `shasum -a 256` 核对 `ChromePublic.apk`，与 VM2 交付的 `9f1d7dfcdfdf0f4992508d22326f08fd56550c5be5b50d9f599df1943cacbc80` 一致。
+- `adb -d install -r <ChromePublic.apk>` 返回 `Success`。用 `adb -d shell am start -W` 启动包 `org.chromium.chrome`，返回 `Status: ok`。包管理器报告 `159.0.8154.34`、ARM64，之后用 `pidof` 复查主进程持续存活。
+- `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest` 初次被 Maven 依赖下载的 TLS 握手中断，重试后退出 0。仓库没有 Android 仪器测试源码，Gradle 报告实际执行 0 项。另跑 `make test-patches` 通过 10/10。
+- 用独立测试 APK 在同一台手机执行 `adb -d shell am instrument -w -r <测试包>/<探针>`，进程退出 0，三项断言通过。生产 Kotlin 宿主经 UniFFI/JNA 加载 ARM64 Rust SDK、创建 SQLite，并收到 Rust 的 `NetworkOffline` 错误。系统 Android Keystore 验证了不可导出的 AES 密钥、GCM 密文重读、新 nonce、篡改拒绝及凭据清除。宿主用 SDK 测试替身验证 A→B→A 的目录隔离和代理配置槽切换。两个临时包均已卸载并复查不存在。另执行 `cd mobile/android && ./gradlew --offline :app:testDebugUnitTest --rerun`，23 项 JVM 测试全部通过。
+- Android 宿主的单窗口绑定仍待接入定制 Chromium 的原生 Profile 和真实代理栈。补齐桥接后，应将真机断言纳入 `connectedDebugAndroidTest` 并实测两套目录和代理的实际流量切换。T-501 保持 `[/]`，T-502 待 T-501 与 T-404 均验收后领取。
+
+## 2026-12-03 · VM1 桌面云端联调闭环
+
+- 确认测试后端及其依赖服务在线。Mac 直连 VM1，用本地 CA 校验服务器证书链和 IP，将 TLS 固定为 1.3，`GET /healthz` 返回 200。最新 Electron 实窗再次通过 HTTPS 地址测试、保存和重启恢复。
+- VM1 原验证码接口 `POST /api/v1/auth/otp` 返回 503。通过受控测试流程为一个保留域账号准备短期验证码。真实 `POST /api/v1/auth/register` 返回 201，桌面密码登录和账号隔离的 macOS Keychain 凭据写入通过。桌面注册入口仍是占位，真实邮件或短信投递需配置网关。
+- 在桌面编辑器保存云指纹环境，用独立 API 会话读回并确认时区和语言一致。点击启动后守护进程报告原始 macOS ARM64 定制 Chromium `159.0.8154.34` 运行，启动耗时 3,187 ms。实窗中的运行时时区和语言与云端一致。
+- 在该 Chromium 的原生书签模型新建测试书签，由独立 VM1 请求读回。随后通过 VM1 修改书签标题，Chromium 自动收到并显示变更，未触发手动同步。退出时选择清除本地账号数据，核实 Chromium 退出、账号凭据索引和 SQLite 账号数据清除，VM1 云书签仍可读。删除测试环境并注销独立会话后，旧 JWT 返回 401，VM1 检查该账号活跃会话为 0。
+- 通过限定 UUID 和邮箱的管理事务删除唯一测试账号，数据库关联行复查为 0。退出隔离 Electron 后守护进程停止、临时环境目录移除，Mac 上临时账号及审计凭据文件已删除。VM1 API 和依赖服务复查均为 `active`。
+- 从本轮日志检查点起，在 VM1 内扫描 API journal 44 行及 PostgreSQL、Redis 日志 7 行。比对测试密码、独立会话令牌、6 个该账号的刷新令牌摘要及配置密钥，并检查结构化凭据和私钥标记，未发现匹配。清理后复扫结果一致。验收只更新脱敏进度记录，T-501 保持 `[/]`。
+
+## 2026-12-03 · Android T-501 真机仪器测试与 VM2 原生环境增量
+
+- Android 15（API 35）、`arm64-v8a` USB 真机执行 `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`，JUnit 报告 4/4 通过、0 跳过。Kotlin 经 UniFFI/JNA 调用真实 ARM64 Rust 库。系统 Android Keystore 验证不可导出 AES 密钥、读写、nonce 更新、篡改拒绝与删除。宿主验证 A→B→A 目录和代理配置隔离、过期切换回调拦截。双永久根使用已同步快照夹具，书签编辑由真实 SDK 写入离线队列，重开后两条待传操作及投影均保留。
+- `cd mobile/android && ./gradlew :app:testDebugUnitTest --rerun` 通过 23/23。根目录 `make test-patches` 通过 10/10，固定基线的补丁序列现在为 12 个，预检与应用均通过。Gradle 已从真机清理宿主和仪器测试包。
+- VM2 在固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 的现有热树备份基线 APK 并预检、应用 Android 启动目录补丁。环境作用域在 Chromium 原生 Profile 加载前选定私有数据和缓存目录，并对 Tab 状态目录使用相同作用域。用 `autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk` 增量构建，17 步，命令 96 秒退出 0。未重新同步上游。新 APK SHA-256 为 `b125404fe7d632c42d293b9c2c67fd520cfda300879dbe3b9271cdb777d11cef`，差分传回 Mac 后校验通过。
+- 新 APK 签名与基线一致。以 `adb -d install -r <ChromePublic.apk>` 保留数据完成安装，真机仍报告版本 `159.0.8154.34`。用临时 ADB 启动配置、两个回环代理和 Chromium DevTools 做 A→B→A 冷切换。三次均读到匹配作用域的原生 Profile 路径及对应代理的实际请求。B 中没有 A 的 Cookie 和标签，回到 A 恢复原 Cookie 和标签。首轮 B 因新 Profile 的本地状态重置调试功能而未进入作用域，在验收参数中显式保留本轮已授权的调试功能后复测通过。两条代理均使用无凭据的合成测试端点。
+- T-501 保持 `[/]`。当前冷切换验证由受控设备测试入口完成。生产路径还需从 Kotlin 云环境选择发起受保护的跨 UID 交接，绑定运行时配置、代理凭据和启动代数，再从真实单窗口入口复跑路由隔离。
+
+### T-502 · Android MV3 准备
+
+- VM2 在本次热树执行 `gn args out/vanta-android-arm64 --list --short` 及 `gn desc out/vanta-android-arm64 //chrome/android:chrome_public_apk deps --all`。确认 `is_desktop_android=true`、`enable_desktop_android_extensions=true`、`enable_extensions_core=true`，生成头的 Android 扩展标志和扩展核心标志均为 1。APK 依赖含 Android 扩展桥接、工具栏和扩展管理资源。
+- Android 15 真机打开 `chrome://extensions`，开发者模式能调用 Android 原生目录选择器。临时样本未成功加载，Service Worker 与 `storage.local` 待验收。已删除设备上的临时样本、撤除本次 ADB 转发，并恢复开发者模式和命令行旗标。Chromium 复查启动成功且进程存活。T-502 保持 `[ ]`，等 T-501 与 T-404 均完成后继续按环境 Registry/Prefs、签名 CRX、离线 ZIP 和原生安装授权。
+
+## 2026-12-03 · T-501 同签交接验收与 T-502 原生安装接线
+
+### T-501 · 同签宿主与 Chromium
+
+- Kotlin 通过显式 ContentProvider 的 Binder 调用交接环境作用域、启动代数和代理配置。宿主验证 Chromium 包名、签名和权限级别，Chromium 验证 Binder 调用包、UID 权限和签名。跨进程启动记录由 Chrome 私有目录内的 Android Keystore AES-GCM 和 AtomicFile 保存。启动 Intent 不携带代理凭据。Chromium 的原生认证桥只在当前常规 Profile 中向匹配端点的代理认证挑战返回凭据。
+- `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest` 在 Android 15（API 35）、`arm64-v8a` 真机通过 6/6。宿主新增隔离、拒绝和过期代数测试。`./gradlew --offline :app:testDebugUnitTest --rerun` 通过 25/25。根目录 `make test-patches` 通过 10/10，17 个补丁可按固定上游顺序预检并应用。
+- VM2 保留固定源码与热树。受保护交接及 C++ 代理认证首轮增量构建 145 秒退出 0。合并 MV3 导入后根据固定版本的 GURL 接口修复一次编译错误，续编 189 秒退出 0。修正后台静态检查后，最终复编 138 秒退出 0，静态分析清空，VM2 验收 APK SHA-256 为 `ac5530f82c01e17547115b3b3ae0e587856b1781ebc198a0bfba39a077b96175`。Mac 由差分重建并逐段核对 SHA-256。
+- 使用同一个临时私有签名生成宿主、仪器包和独立包名的 Chromium。保留原有浏览器安装，在独立 Chromium 上完成首次安装及后续 `adb -d install -r` 覆盖更新。非同签 Shell 对有效参数的 Binder 激活被拒绝。同签宿主从 Android 正常前台启动入口执行 `CoreHost.selectProfile`，A→B→A 绑定到不同原生路径，实际请求携带对应代理的正确 HTTP Basic 认证。两个代理均实测 407 挑战。B 的请求未携带 A 的 Cookie，且未出现 A 的标签。回到 A 后恢复原 Cookie 与标签。Chromium 运行参数均未出现凭据。
+- T-501 标为 `[x]`。VM2 从已验证的验收副本恢复默认包名参数，继续用热树构建常用 APK，通过后 SHA-256 为 `5ad054863a7e1a5e94328e37f1d3eb7bc0e3a70f4a3aa8ec059e2bd2ba4b932c`。实际部署的宿主和浏览器需要使用同一受信签名。
+
+### T-502 · 按环境安装与权限确认
+
+- 已领取为 `[/]`。启用 Android MV3 扩展核心，复用所选 Chromium Profile 的 ExtensionRegistry 和 ExtensionPrefs。扩展页通过 Chromium 原生入口导入本地签名 CRX 和 ZIP。CRX 交给 Chromium 校验签名及提示安装权限。ZIP 在当前 Profile 的私有目录验包、沙箱解压并等待原生批准。解压目录沿用系统目录授权和 Chromium 的开发者加载入口。
+- `python3 mobile/android/tests/extensions.py --suite preflight --apk <APK>` 通过，检查了 ARM64 原生库、扩展资源和 Android 权限对话框。Android 15 真机上已从 Chromium 打开原生选择器。通用文件选择路径在该机未能选中已写入 Downloads 的合成 ZIP。对照的 Android `ACTION_OPEN_DOCUMENT` 在实际 Download 目录列表中查到了同类夹具。已改用只读文档授权，复制完成不保留 URI 权限。VM2 沿用热树增量构建通过。根目录 `make test-patches` 通过 10/10，固定基线已覆盖 18 个补丁。
+- VM2 执行 `autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk`，只读选择器验收包增量构建 207 秒，SHA-256 为 `7dadac158bfe91c88214e3fcf0c358f816f62b5e8635952d98cb92a9fb48c980`。恢复默认包名参数后再构建 137 秒，SHA-256 为 `ba37285187f133622b887aa4036130c34f722a8547774af92266ba43296f5be4`。Android 后台静态分析已完成。
+- 覆盖安装只读选择器验收包后，先正常打开 Chromium，再经同签宿主切换到测试环境。数字夹具名避开了本机输入法改写搜索词的问题。真机复现了 `developerPrivate.installDroppedFile` 的原生断言。VM2 用相同 Build ID 的符号解析，定位到请求派发结束时销毁仍在等选择器的扩展函数。新增生命周期补丁，显式持有异步选择请求，在选择、取消或 Profile 关闭时释放。修补后的 VM2 验收 APK 增量构建 112 秒，SHA-256 为 `be61bd7fb057fafcf2f3741955279afe2e37ef3ac649f9b9a6d507db3453ea5c`。默认包名产物已复建，SHA-256 为 `e1d423841b88293643647e638faa0a55d5e59cbc0b08e52977242f4d83ff4598`。19 个补丁通过基线预检和应用，`make test-patches` 通过 10/10。
+- Mac 差分重建并校验修补 APK，再覆盖安装独立同签验收包。Android 15（API 35）、`arm64-v8a` 上执行 `python3 mobile/android/tests/extensions.py --suite install --package <同签验收包名> --apk <APK> --verify-profile-isolation`。实测取消系统文件选择后浏览器继续运行。拒绝 ZIP 安装权限后，扩展未注册。批准 ZIP 安装后，当前 Profile 注册了扩展，真实 MV3 Service Worker 成功读写 `storage.local`。
+
+## 2026-12-03 · Android 提交前复核
+
+`make test-patches` 通过 10/10，19 个补丁按序预检及应用通过。补齐 AndroidX Test Runner 后，`./gradlew :app:testDebugUnitTest --rerun :app:assembleDebugAndroidTest` 通过，25 项 JVM 单测通过并生成仪器测试 APK。本次未复跑真机。ADB 密钥与本机调试配置由 Git 忽略。T-502 接续签名 CRX、解压目录、跨环境隔离及商店/私库路径验收。

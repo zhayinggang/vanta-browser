@@ -1,0 +1,26 @@
+    <uses-permission-sdk-23 android:name="android.permission.HAND_TRACKING" />
+    {% endif %}
+
+    <permission android:name="{{ manifest_package }}.permission.CHILD_SERVICE" android:protectionLevel="signature" />
+    <permission android:name="{{ manifest_package }}.permission.READ_WRITE_BOOKMARK_FOLDERS" android:protectionLevel="signatureOrSystem" />
+    <permission android:name="{{ manifest_package }}.TOS_ACKED" android:protectionLevel="signatureOrSystem" />
+
+        TODO(crbug.com/40715928): remove if this is replaced by an
+        alternate mechanism.
+      -->
+      <queries>
+        {% if enable_vr == "true" %}
+          <package android:name="com.google.vr.vrcore" />
+        {% endif %}
+      </queries>
+    {% endif %}
+
+    <!-- Set android:largeHeap to "true" to allow more than the default
+         Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
+
+
+      <!-- These providers are declared in the base module to give the chrome
+           split preloader more time to work. -->
+      <provider android:name="org.chromium.chrome.browser.util.ChromeFileProvider"
+          android:authorities="{{ manifest_package }}.FileProvider"
+          android:exported="false"

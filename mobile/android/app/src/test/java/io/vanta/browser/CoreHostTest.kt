@@ -82,28 +82,73 @@ class CoreHostTest {
         sdk.profiles[A] = profile(A, proxy)
         sdk.profiles[B] = profile(B, null)
 
-        assertTrue(fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED))
+        assertTrue(fixture.host.selectProfile(A))
         val first = requireNotNull(fixture.window.active)
         assertTrue(first.directory.isDirectory)
+        assertTrue(first.scope.matches(Regex("[0-9a-f]{64}")))
         assertEquals(proxy, first.proxy)
         assertFalse(fixture.host.state.value.toString().contains("fixture-secret"))
         assertEquals(A, fixture.host.bookmarkBar.state.value.scopeId)
-        assertTrue(fixture.host.selectProfile(B, BookmarkSyncMode.PROFILE_ISOLATED))
+        assertTrue(fixture.host.selectProfile(B))
         val second = requireNotNull(fixture.window.active)
         assertEquals(B, second.profileId)
         assertNotEquals(first.directory, second.directory)
+        assertNotEquals(first.scope, second.scope)
         assertTrue(second.directory.isDirectory)
         assertNull(second.proxy)
         assertEquals(B, fixture.host.bookmarkBar.state.value.scopeId)
         assertEquals(listOf(A, B), fixture.window.attachments)
 
-        assertTrue(fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED))
+        assertTrue(fixture.host.selectProfile(A))
         assertEquals(first.directory, fixture.window.active?.directory)
+        assertEquals(first.scope, fixture.window.active?.scope)
         sdk.events.onAuthStateChanged(AuthState.Active(anotherAccount))
         runCurrent()
         assertNull(fixture.window.active)
-        assertTrue(fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED))
+        assertTrue(fixture.host.selectProfile(A))
         assertNotEquals(first.directory, fixture.window.active?.directory)
+        assertNotEquals(first.scope, fixture.window.active?.scope)
+        fixture.host.disconnect()
+    }
+
+    @Test fun rejectedWindowActivationDoesNotPublishOrLaunchAndCanBeRetried() = runTest {
+        val fixture = Fixture(this)
+        val sdk = fixture.signedIn()
+        sdk.profiles[A] = profile(A, proxy)
+        fixture.window.accepted = false
+
+        val rejection = runCatching { fixture.host.selectProfile(A) }.exceptionOrNull()
+        assertTrue(rejection is SdkException.Unavailable)
+        assertNull(fixture.host.state.value.profile)
+        assertEquals(BookmarkBar.ACCOUNT_SCOPE, fixture.host.bookmarkBar.state.value.scopeId)
+        assertEquals(0, fixture.window.launches)
+
+        fixture.window.accepted = true
+        assertTrue(fixture.host.selectProfile(A))
+        assertEquals(1, fixture.window.launches)
+        fixture.host.disconnect()
+    }
+
+    @Test fun revocationWhileWindowActivationIsPendingCleansItsGenerationBeforeLaunch() = runTest {
+        val fixture = Fixture(this)
+        val sdk = fixture.signedIn()
+        sdk.profiles[A] = profile(A, proxy)
+        val release = CompletableDeferred<Unit>()
+        fixture.window.beforeAccept = { release.await() }
+
+        val opening = async { fixture.host.selectProfile(A) }
+        runCurrent()
+        val pendingGeneration = requireNotNull(fixture.window.attemptedGeneration)
+        sdk.events.onAuthStateChanged(AuthState.Revoked)
+        runCurrent()
+        assertEquals(AuthState.Revoked, fixture.host.state.value.auth)
+
+        release.complete(Unit)
+        assertFalse(opening.await())
+        assertEquals(listOf(pendingGeneration), fixture.window.detached)
+        assertNull(fixture.window.active)
+        assertNull(fixture.host.state.value.profile)
+        assertEquals(0, fixture.window.launches)
         fixture.host.disconnect()
     }
 
@@ -113,10 +158,10 @@ class CoreHostTest {
         sdk.profiles[B] = profile(B, null)
         val late = CompletableDeferred<ProfileRuntimeConfig>()
         sdk.deferred[A] = late
-        val older = async { fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED) }
+        val older = async { fixture.host.selectProfile(A) }
         runCurrent()
         assertNull(fixture.window.active)
-        assertTrue(fixture.host.selectProfile(B, BookmarkSyncMode.PROFILE_ISOLATED))
+        assertTrue(fixture.host.selectProfile(B))
         late.complete(profile(A, proxy))
         assertFalse(older.await())
         assertEquals(listOf(B), fixture.window.attachments)
@@ -136,7 +181,7 @@ class CoreHostTest {
         val sdk = fixture.signedIn()
         val late = CompletableDeferred<ProfileRuntimeConfig>()
         sdk.deferred[A] = late
-        val opening = async { fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED) }
+        val opening = async { fixture.host.selectProfile(A) }
         runCurrent()
         sdk.events.onAuthStateChanged(AuthState.Revoked)
         runCurrent()
@@ -195,7 +240,7 @@ class CoreHostTest {
         val outside = folder.newFolder("other")
         Files.createSymbolicLink(File(fixture.files, "profiles").toPath(), outside.toPath())
         try {
-            fixture.host.selectProfile(A, BookmarkSyncMode.PROFILE_ISOLATED)
+            fixture.host.selectProfile(A)
             fail("symlink-backed profile was accepted")
         } catch (_: SdkException.StorageIoException) {
             assertNull(fixture.window.active)
@@ -239,13 +284,28 @@ class CoreHostTest {
 
     private class RecordingWindow : ProfileWindow {
         var active: WindowBinding? = null
+        var accepted = true
+        var beforeAccept: suspend () -> Unit = {}
+        var attemptedGeneration: Long? = null
+        var launches = 0
         val attachments = mutableListOf<String>()
-        override fun attach(binding: WindowBinding) {
+        val detached = mutableListOf<Long>()
+        override suspend fun attach(binding: WindowBinding): Boolean {
+            attemptedGeneration = binding.generation
+            beforeAccept()
+            if (!accepted) return false
             check(active == null)
             active = binding
             attachments.add(binding.profileId)
+            return true
         }
-        override fun detach() { active = null }
+        override suspend fun detach(generation: Long) {
+            detached.add(generation)
+            if (active?.generation == generation) active = null
+        }
+        override fun launch() {
+            launches++
+        }
     }
 
     private class FakeSdk(val events: SyncEventListener) : CoreSession {

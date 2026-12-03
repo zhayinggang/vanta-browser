@@ -41,7 +41,8 @@ class VantaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        host = CoreHost(filesDir, AndroidCredentials(this), SingleWindow(), jobs)
+        val window = ChromiumProfileWindow(AndroidChromiumTransport(this))
+        host = CoreHost(filesDir, AndroidCredentials(this), window, jobs)
         val connectivity = getSystemService(ConnectivityManager::class.java)
         fun updateNetwork() {
             jobs.launch {
@@ -209,9 +210,10 @@ class MainActivity : Activity() {
                     ) { _, index ->
                         val selected = entries[index]
                         launchAction {
-                            environment.text = selected.name
-                            if (host.selectProfile(selected.id, selected.bookmarkSyncMode)) {
-                                message.text = "目录与代理配置已准备。Chromium 原生内核待接入。"
+                            try {
+                                if (host.selectProfile(selected.id)) message.text = "已在 Chromium 中打开环境。"
+                            } finally {
+                                environment.text = host.state.value.profile?.name ?: "账号共享书签"
                             }
                         }
                     }.show()

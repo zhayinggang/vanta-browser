@@ -5,3 +5,11 @@
 0005-vanta-product-identity.patch
 0006-local-font-allowlist.patch
 0007-css-local-font-policy.patch
+0008-android-environment-directories.patch
+0009-android-protected-profile-control.patch
+0010-android-authenticated-proxy.patch
+0011-android-extension-import.patch
+0012-android-profile-restart-handoff.patch
+0013-android-profile-lint.patch
+0014-android-readonly-extension-picker.patch
+0015-android-extension-picker-lifetime.patch

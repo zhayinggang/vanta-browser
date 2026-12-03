@@ -1,0 +1,104 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+index 9759258..c9d5784 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -25,6 +25,7 @@ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JniType;
+ 
+ import org.chromium.base.CommandLine;
++import org.chromium.base.ContextUtils;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.json.JSONArray;
+@@ -69,12 +70,12 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     private static final int MAX_RECORD_BYTES = 8192;
+     private static final int MAX_RETIRED_EPOCHS = 32;
+     private static final boolean ENABLE_PROXY_AUTH = true;
++    private static final String[] NO_PROXY_CREDENTIALS = new String[0];
+     private static final Pattern SCOPE = Pattern.compile("[0-9a-f]{64}");
+     private static final Pattern HOST_LABEL =
+             Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
+ 
+     // These fields are used only by the main browser process on its UI thread.
+-    private static @Nullable Context sBrowser;
+     private static @Nullable State sStartup;
+     private static @Nullable Consumer<Boolean> sTerminateBrowser;
+     private static boolean sHandoffRequested;
+@@ -172,7 +173,6 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     }
+ 
+     static void prepareBrowserStartup(Context context, CommandLine commandLine) {
+-        sBrowser = context;
+         BroadcastReceiver receiver = new BroadcastReceiver() {
+             @Override
+             public void onReceive(Context context, Intent intent) {
+@@ -227,9 +227,9 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     }
+ 
+     private static void checkForHandoff() {
+-        Context context = sBrowser;
+         Consumer<Boolean> terminate = sTerminateBrowser;
+-        if (context == null || terminate == null || sHandoffRequested) return;
++        if (terminate == null || sHandoffRequested) return;
++        Context context = ContextUtils.getApplicationContext();
+         try {
+             State next = locked(context, VantaAndroidProfileControl::read);
+             if (sameActivation(sStartup, next)) return;
+@@ -250,24 +250,24 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     }
+ 
+     @CalledByNative
+-    static @Nullable String[] getProxyCredentials(
++    static String[] getProxyCredentials(
+             @JniType("std::string") String scheme, @JniType("std::string") String host, int port) {
+-        Context context = sBrowser;
+         State startup = sStartup;
+         Selection selection = startup == null ? null : startup.selection();
+         Proxy proxy = selection == null ? null : selection.proxy();
+-        if (!ENABLE_PROXY_AUTH || context == null || proxy == null || proxy.username().isEmpty()
++        if (!ENABLE_PROXY_AUTH || proxy == null || proxy.username().isEmpty()
+                 || sHandoffRequested || !proxy.scheme().equals(scheme) || proxy.port() != port) {
+-            return null;
++            return NO_PROXY_CREDENTIALS;
+         }
++        Context context = ContextUtils.getApplicationContext();
+         try {
+             if (!proxy.host().equals(canonicalHost(host))
+                     || !sameActivation(startup, locked(context, VantaAndroidProfileControl::read))) {
+-                return null;
++                return NO_PROXY_CREDENTIALS;
+             }
+             return new String[] {proxy.username(), proxy.password()};
+         } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException e) {
+-            return null;
++            return NO_PROXY_CREDENTIALS;
+         }
+     }
+ 
+@@ -422,8 +422,8 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     }
+ 
+     @Override
+-    public @Nullable Cursor query(Uri uri, @Nullable String[] projection, @Nullable String selection,
+-            @Nullable String[] selectionArgs, @Nullable String sortOrder) {
++    public @Nullable Cursor query(Uri uri, String @Nullable [] projection, @Nullable String selection,
++            String @Nullable [] selectionArgs, @Nullable String sortOrder) {
+         throw new UnsupportedOperationException();
+     }
+ 
+@@ -438,13 +438,13 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     }
+ 
+     @Override
+-    public int delete(Uri uri, @Nullable String selection, @Nullable String[] selectionArgs) {
++    public int delete(Uri uri, @Nullable String selection, String @Nullable [] selectionArgs) {
+         throw new UnsupportedOperationException();
+     }
+ 
+     @Override
+     public int update(Uri uri, @Nullable ContentValues values, @Nullable String selection,
+-            @Nullable String[] selectionArgs) {
++            String @Nullable [] selectionArgs) {
+         throw new UnsupportedOperationException();
+     }
+ }

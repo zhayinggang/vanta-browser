@@ -251,17 +251,19 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 5 · Android 移动端
 
-- [/] **T-501 构建 ARM64 APK 与原生控制层**
+- [x] **T-501 构建 ARM64 APK 与原生控制层**
   - 前置依赖　T-207、T-401、T-402
   - 涉及文件　`mobile/android/app/build.gradle.kts`、`mobile/android/app/src/main/java/io/vanta/browser/CoreHost.kt`、`chromium-patches/gn/android/args.gn`
   - 验收标准　Android 10+ 真机构建，复用三层队列。Kotlin/JNI 调 SDK，Keystore 存密文、单窗口按环境切换独立目录与代理。
   - 自动验证　`cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`
+  - 验收结果　Android 15 ARM64 真机仪器测试 6/6 通过。同签宿主通过受保护 Binder 交接环境和代理凭据，非同签调用被拒绝。VM2 增量 APK 覆盖安装后，真实 A→B→A 通过原生 Profile、Cookie、标签恢复和带 HTTP Basic 认证的实际代理隔离。Chrome 以 Keystore 加密启动记录。
 
-- [ ] **T-502 开启 MV3 与移动安装授权**
+- [/] **T-502 开启 MV3 与移动安装授权**
   - 前置依赖　T-501、T-404
-  - 涉及文件　`chromium-patches/gn/android/args.gn`、`mobile/android/app/src/main/cpp/extension_system.cc`、`mobile/android/app/src/main/java/io/vanta/browser/ExtensionPrompt.kt`、`mobile/android/tests/extensions.py`
+  - 涉及文件　`chromium-patches/gn/android/args.gn`、`chromium-patches/patches/fingerprint_engine/0011-android-extension-import.patch`、`chromium-patches/patches/fingerprint_engine/0014-android-readonly-extension-picker.patch`、`chromium-patches/patches/fingerprint_engine/0015-android-extension-picker-lifetime.patch`、`mobile/android/tests/extensions.py`
   - 验收标准　GN 启用桌面 Android 扩展核心，挂载每环境 Registry/Prefs。CRX、商店/私库、离线 ZIP 管理及原生权限确认可用。
   - 自动验证　`python3 mobile/android/tests/extensions.py --suite install`
+  - 准备进展　VM2 增量 APK 启用 Android MV3 扩展核心并接入原生 CRX/ZIP 导入。Android 15 真机已打开扩展页和系统选择器。后续验收覆盖本地包与解压目录、原生许可、按环境 Registry/Prefs 和 Worker 存储，以及商店/私库路径。T-404 仍在进行。
 
 - [ ] **T-503 适配 TabModel、Popup 与内存预算**
   - 前置依赖　T-502

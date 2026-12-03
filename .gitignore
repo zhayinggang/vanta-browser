@@ -4,6 +4,7 @@
 .agents/
 .aws/
 .codex/
+.android/
 
 # Local configuration and private keys
 .env
@@ -25,6 +26,8 @@
 *.provisionprofile
 keystore.properties
 key.properties
+adbkey
+adbkey.pub
 
 # Local database files, SQLite sidecars, and PostgreSQL dumps
 *.db

@@ -1,0 +1,601 @@
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+index f5623ca..a52e4b3 100644
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -574,6 +574,12 @@
+   <message name="IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE" desc="Text displayed in a toast popup message when extension has been loaded.">
+     Extension loaded
+   </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE" desc="Button to open the Android native file picker for a Chrome extension package. CRX and ZIP are file formats.">
++    Import CRX or ZIP
++  </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE_INCOMPLETE" desc="Message displayed when the Android extension package import is cancelled or fails.">
++    Extension import did not complete
++  </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_PACK" desc="The text displayed in the toolbar to pack an extension directory.">
+     Pack extension
+   </message>
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index 163b6cc..01e5ab9 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -86,7 +86,20 @@
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
++#include <array>
++#include <set>
++
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/types/expected.h"
++#include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/android/extensions/extension_site_settings_android.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/url_constants.h"
++#include "extensions/common/file_util.h"
++#include "third_party/zlib/google/zip_reader.h"
+ #include "chrome/common/extensions/api/developer_private.h"
+ #include "extensions/browser/extension_function.h"
+ #else  // BUILDFLAG(IS_ANDROID)
+@@ -1058,24 +1071,80 @@ void DeveloperPrivateLoadUnpackedFunction::Finish(
+   Release();  // Balanced in Run().
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++struct DeveloperPrivateInstallDroppedFileFunction::AndroidPackage {
++  explicit AndroidPackage(bool is_zip)
++      : archive_directory(new base::ScopedTempDir,
++                          base::OnTaskRunnerDeleter(
++                              GetExtensionFileTaskRunner())),
++        extraction_directory(new base::ScopedTempDir,
++                             base::OnTaskRunnerDeleter(
++                                 GetExtensionFileTaskRunner())),
++        is_zip(is_zip) {}
++
++  std::unique_ptr<base::ScopedTempDir, base::OnTaskRunnerDeleter>
++      archive_directory;
++  std::unique_ptr<base::ScopedTempDir, base::OnTaskRunnerDeleter>
++      extraction_directory;
++  base::FilePath archive;
++  const bool is_zip;
++};
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ DeveloperPrivateInstallDroppedFileFunction::
+     DeveloperPrivateInstallDroppedFileFunction() = default;
+ DeveloperPrivateInstallDroppedFileFunction::
+-    ~DeveloperPrivateInstallDroppedFileFunction() = default;
++    ~DeveloperPrivateInstallDroppedFileFunction() {
++#if BUILDFLAG(IS_ANDROID)
++  if (android_select_file_dialog_) {
++    android_select_file_dialog_->ListenerDestroyed();
++  }
++#endif
++}
+ 
+ ExtensionFunction::ResponseAction
+ DeveloperPrivateInstallDroppedFileFunction::Run() {
++  auto params = developer::InstallDroppedFile::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
+   content::WebContents* web_contents = GetSenderWebContents();
+   if (!web_contents) {
+     return RespondNow(Error(kCouldNotFindWebContentsError));
+   }
+ 
++  const bool select_file = params->select_file.value_or(false);
+ #if BUILDFLAG(IS_ANDROID)
++  if (!CanImportAndroidPackage()) {
++    return RespondNow(Error("Local extension import is blocked by policy."));
++  }
++
++  if (select_file) {
++    if (!user_gesture()) {
++      return RespondNow(Error(kRequiresUserGestureError));
++    }
++    android_select_file_dialog_ = ui::SelectFileDialog::Create(
++        this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++    if (!android_select_file_dialog_) {
++      return RespondNow(Error(kCouldNotShowSelectFileDialogError));
++    }
++    android_select_file_dialog_->SetAcceptTypes(
++        {u"application/x-chrome-extension", u"application/zip",
++         u"application/octet-stream"});
++    android_select_file_dialog_->SelectFile(
++        ui::SelectFileDialog::SELECT_OPEN_FILE,
++        l10n_util::GetStringUTF16(IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE),
++        base::FilePath(), /*file_types=*/nullptr, /*file_type_index=*/0,
++        base::FilePath::StringType(),
++        platform_util::GetTopLevel(web_contents->GetNativeView()));
++    return did_respond() ? AlreadyResponded() : RespondLater();
++  }
++
+   base::expected<void, std::string> result =
+       SetDroppedPath(web_contents, browser_context());
+   if (!result.has_value()) {
+     return RespondNow(Error(result.error()));
+   }
++#else
++  EXTENSION_FUNCTION_VALIDATE(!select_file);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   DeveloperPrivateAPI* api = DeveloperPrivateAPI::Get(browser_context());
+@@ -1084,6 +1153,10 @@ DeveloperPrivateInstallDroppedFileFunction::Run() {
+     return RespondNow(Error("No dragged path"));
+   }
+ 
++#if BUILDFLAG(IS_ANDROID)
++  StartAndroidPackageImport(std::move(file));
++  return did_respond() ? AlreadyResponded() : RespondLater();
++#else
+   if (MatchesExtension(file, FILE_PATH_LITERAL(".zip"))) {
+     ExtensionRegistrar* registrar = ExtensionRegistrar::Get(browser_context());
+     ZipFileInstaller::Create(
+@@ -1113,8 +1186,267 @@ DeveloperPrivateInstallDroppedFileFunction::Run() {
+   // the load succeeded or failed. For now, that's unnecessary, and just adds
+   // complexity.
+   return RespondNow(NoArguments());
++#endif  // BUILDFLAG(IS_ANDROID)
++}
++
++#if BUILDFLAG(IS_ANDROID)
++bool DeveloperPrivateInstallDroppedFileFunction::CanImportAndroidPackage() {
++  auto* context = browser_context();
++  auto* web_contents = GetSenderWebContents();
++  if (!context || !web_contents ||
++      web_contents->GetBrowserContext() != context) {
++    return false;
++  }
++  const GURL& url = web_contents->GetLastCommittedURL();
++  if (!url.SchemeIs(content::kChromeUIScheme) ||
++      url.host() != chrome::kChromeUIExtensionsHost) {
++    return false;
++  }
++  auto* profile = Profile::FromBrowserContext(context);
++  return !profile->IsOffTheRecord() &&
++         !supervised_user::AreExtensionsPermissionsEnabled(profile) &&
++         profile->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode) &&
++         !ExtensionManagementFactory::GetForBrowserContext(context)
++              ->BlocklistedByDefault();
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::FileSelected(
++    const ui::SelectedFileInfo& file,
++    int index) {
++  android_select_file_dialog_.reset();
++  StartAndroidPackageImport(
++      ui::FileInfo(file.path(), base::FilePath(file.display_name)));
+ }
+ 
++void DeveloperPrivateInstallDroppedFileFunction::FileSelectionCanceled() {
++  android_select_file_dialog_.reset();
++  Respond(Error(kFileSelectionCanceled));
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::StartAndroidPackageImport(
++    ui::FileInfo file) {
++  if (!CanImportAndroidPackage()) {
++    Respond(Error("Local extension import is no longer allowed."));
++    return;
++  }
++  const bool is_zip = MatchesExtension(file, FILE_PATH_LITERAL(".zip"));
++  if (!is_zip && !MatchesExtension(file, FILE_PATH_LITERAL(".crx"))) {
++    Respond(Error("Choose a CRX or ZIP extension package."));
++    return;
++  }
++
++  auto* context = browser_context();
++  auto* registrar = ExtensionRegistrar::Get(context);
++  if (!registrar) {
++    Respond(Error("The extension service is not available."));
++    return;
++  }
++  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         StageAndroidPackage,
++                     std::move(file.path),
++                     Profile::FromBrowserContext(context)->GetPath(),
++                     registrar->unpacked_install_directory(), is_zip),
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         OnAndroidPackageStaged,
++                     this));
++}
++
++// static
++std::unique_ptr<DeveloperPrivateInstallDroppedFileFunction::AndroidPackage>
++DeveloperPrivateInstallDroppedFileFunction::StageAndroidPackage(
++    const base::FilePath& source,
++    const base::FilePath& profile_path,
++    const base::FilePath& unpacked_path,
++    bool is_zip) {
++  constexpr size_t kMaxArchiveBytes = 32 * 1024 * 1024;
++  auto package = std::make_unique<AndroidPackage>(is_zip);
++  if (!package->archive_directory->CreateUniqueTempDirUnderPath(profile_path)) {
++    return nullptr;
++  }
++  package->archive = package->archive_directory->GetPath().AppendASCII(
++      is_zip ? "extension.zip" : "extension.crx");
++  base::File input(source, base::File::FLAG_OPEN | base::File::FLAG_READ);
++  base::File output(package->archive,
++                    base::File::FLAG_CREATE | base::File::FLAG_WRITE);
++  if (!input.IsValid() || !output.IsValid()) {
++    return nullptr;
++  }
++  std::array<uint8_t, 16 * 1024> buffer;
++  size_t total_bytes = 0;
++  while (true) {
++    std::optional<size_t> size = input.ReadAtCurrentPos(buffer);
++    if (!size || *size > kMaxArchiveBytes - total_bytes) {
++      return nullptr;
++    }
++    if (!*size) {
++      break;
++    }
++    if (!output.WriteAtCurrentPosAndCheck(base::span(buffer).first(*size))) {
++      return nullptr;
++    }
++    total_bytes += *size;
++  }
++  output.Close();
++
++  if (!total_bytes) {
++    return nullptr;
++  }
++  if (is_zip) {
++    if (unpacked_path.empty() || !profile_path.IsParent(unpacked_path) ||
++        !base::CreateDirectory(unpacked_path) ||
++        !package->extraction_directory->CreateUniqueTempDirUnderPath(
++            unpacked_path)) {
++      return nullptr;
++    }
++    zip::ZipReader reader;
++    if (!reader.Open(package->archive) || reader.num_entries() > 2048) {
++      return nullptr;
++    }
++    // Validate archive paths and reject implausible declared sizes before the
++    // sandboxed unzip service sees the private copy.
++    int64_t declared_bytes_remaining = 128 * 1024 * 1024;
++    std::set<base::FilePath> paths;
++    while (const auto* entry = reader.Next()) {
++      if (entry->is_unsafe || entry->is_encrypted || entry->is_symbolic_link ||
++          entry->path.ReferencesParent() ||
++          !paths.insert(entry->path).second || entry->original_size < 0 ||
++          entry->original_size > declared_bytes_remaining) {
++        return nullptr;
++      }
++      declared_bytes_remaining -= entry->original_size;
++    }
++    if (!reader.ok()) {
++      return nullptr;
++    }
++  }
++  return package;
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidPackageStaged(
++    std::unique_ptr<AndroidPackage> package) {
++  if (!package) {
++    Respond(Error("Could not stage the selected extension package."));
++    return;
++  }
++  if (!CanImportAndroidPackage()) {
++    Respond(Error("Local extension import is no longer allowed."));
++    return;
++  }
++  android_package_ = std::move(package);
++  if (android_package_->is_zip) {
++    ZipFileInstaller::Create(
++        GetExtensionFileTaskRunner(),
++        base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                           OnAndroidZipExtracted,
++                       this))
++        ->LoadFromZipFileInDir(
++            android_package_->archive,
++            android_package_->extraction_directory->GetPath());
++    return;
++  }
++
++  auto prompt = std::make_unique<ExtensionInstallPrompt>(
++      GetSenderWebContents(), std::make_unique<InstallPromptData>(
++                                  InstallPromptData::UNSET_PROMPT_TYPE));
++  auto installer = CrxInstaller::Create(browser_context(), std::move(prompt));
++  installer->set_error_on_unsupported_requirements(true);
++  installer->set_off_store_install_allow_reason(
++      CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
++  installer->set_install_immediately(true);
++  installer->AddInstallerCallback(
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         OnAndroidCrxInstalled,
++                     this));
++  installer->InstallCrx(android_package_->archive);
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidCrxInstalled(
++    const std::optional<CrxInstallError>& error) {
++  if (error) {
++    Respond(Error(base::UTF16ToUTF8(error->message())));
++    return;
++  }
++  Respond(NoArguments());
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipExtracted(
++    const base::FilePath& zip_file,
++    const base::FilePath& unzip_dir,
++    const std::string& error) {
++  if (unzip_dir.empty() || !error.empty()) {
++    Respond(Error("Could not unpack the selected ZIP extension."));
++    return;
++  }
++  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::FilePath directory) {
++            std::u16string manifest_error;
++            return file_util::LoadExtension(
++                directory, mojom::ManifestLocation::kUnpacked,
++                Extension::NO_FLAGS, &manifest_error);
++          },
++          unzip_dir),
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         OnAndroidZipManifestLoaded,
++                     this));
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipManifestLoaded(
++    scoped_refptr<Extension> extension) {
++  if (!extension || extension->manifest_version() != 3) {
++    Respond(Error("The selected ZIP does not contain a valid MV3 extension."));
++    return;
++  }
++  if (!CanImportAndroidPackage()) {
++    Respond(Error("Local extension import is no longer allowed."));
++    return;
++  }
++  android_zip_prompt_ = std::make_unique<ExtensionInstallPrompt>(
++      GetSenderWebContents(),
++      std::make_unique<InstallPromptData>(InstallPromptData::INSTALL_PROMPT));
++  android_zip_prompt_->ShowDialog(
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         OnAndroidZipPermissionDecision,
++                     this),
++      extension.get(), /*icon=*/nullptr,
++      ExtensionInstallPrompt::GetDefaultShowDialogCallback());
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipPermissionDecision(
++    ExtensionInstallPrompt::DoneCallbackPayload payload) {
++  // An unpacked install cannot honor partial host grants. Only full approval
++  // authorizes registration.
++  if (payload.result != ExtensionInstallPrompt::Result::ACCEPTED ||
++      !CanImportAndroidPackage()) {
++    Respond(Error("The ZIP extension was not approved."));
++    return;
++  }
++  auto installer = UnpackedInstaller::Create(browser_context());
++  installer->set_be_noisy_on_failure(false);
++  installer->set_completion_callback(
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                         OnAndroidZipInstalled,
++                     this));
++  installer->Load(android_package_->extraction_directory->GetPath());
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipInstalled(
++    const Extension* extension,
++    const base::FilePath& path,
++    const std::u16string& error) {
++  if (!extension) {
++    Respond(Error("The ZIP extension could not be registered."));
++    return;
++  }
++  // The unpacked extension runs from this profile-private directory.
++  android_package_->extraction_directory->Take();
++  Respond(NoArguments());
++}
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ DeveloperPrivateNotifyDragInstallInProgressFunction::
+     DeveloperPrivateNotifyDragInstallInProgressFunction() = default;
+ DeveloperPrivateNotifyDragInstallInProgressFunction::
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index a8d9dbd..e9e5c1c 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -24,7 +24,10 @@
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ 
+-#if !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/extensions/extension_install_prompt.h"
++#include "extensions/browser/install/crx_install_error.h"
++#else
+ #include "base/files/file.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+@@ -374,7 +377,11 @@ class DeveloperPrivateLoadUnpackedFunction
+ };
+ 
+ class DeveloperPrivateInstallDroppedFileFunction
+-    : public DeveloperPrivateAPIFunction {
++    : public DeveloperPrivateAPIFunction
++#if BUILDFLAG(IS_ANDROID)
++    , public ui::SelectFileDialog::Listener
++#endif
++{
+  public:
+   DECLARE_EXTENSION_FUNCTION("developerPrivate.installDroppedFile",
+                              DEVELOPERPRIVATE_INSTALLDROPPEDFILE)
+@@ -390,6 +397,37 @@ class DeveloperPrivateInstallDroppedFileFunction
+ 
+   // ExtensionFunction:
+   ResponseAction Run() override;
++
++#if BUILDFLAG(IS_ANDROID)
++  struct AndroidPackage;
++
++  // ui::SelectFileDialog::Listener:
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
++
++  bool CanImportAndroidPackage();
++  void StartAndroidPackageImport(ui::FileInfo file);
++  static std::unique_ptr<AndroidPackage> StageAndroidPackage(
++      const base::FilePath& source,
++      const base::FilePath& profile_path,
++      const base::FilePath& unpacked_path,
++      bool is_zip);
++  void OnAndroidPackageStaged(std::unique_ptr<AndroidPackage> package);
++  void OnAndroidCrxInstalled(const std::optional<CrxInstallError>& error);
++  void OnAndroidZipExtracted(const base::FilePath& zip_file,
++                             const base::FilePath& unzip_dir,
++                             const std::string& error);
++  void OnAndroidZipManifestLoaded(scoped_refptr<Extension> extension);
++  void OnAndroidZipPermissionDecision(
++      ExtensionInstallPrompt::DoneCallbackPayload payload);
++  void OnAndroidZipInstalled(const Extension* extension,
++                             const base::FilePath& path,
++                             const std::u16string& error);
++
++  scoped_refptr<ui::SelectFileDialog> android_select_file_dialog_;
++  std::unique_ptr<ExtensionInstallPrompt> android_zip_prompt_;
++  std::unique_ptr<AndroidPackage> android_package_;
++#endif
+ };
+ 
+ class DeveloperPrivateNotifyDragInstallInProgressFunction
+diff --git a/chrome/browser/resources/extensions/service.ts b/chrome/browser/resources/extensions/service.ts
+index b70ac01..1baff83 100644
+--- a/chrome/browser/resources/extensions/service.ts
++++ b/chrome/browser/resources/extensions/service.ts
+@@ -564,6 +564,10 @@ export class Service implements ServiceInterface {
+     chrome.developerPrivate.installDroppedFile();
+   }
+ 
++  importPackage(): Promise<void> {
++    return chrome.developerPrivate.installDroppedFile(true);
++  }
++
+   notifyDragInstallInProgress() {
+     chrome.developerPrivate.notifyDragInstallInProgress();
+   }
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index f2de5b0..867013d 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -45,6 +45,11 @@ ${this.showPackDialog_ ? html`
+         @click="${this.onLoadUnpackedClick_}">
+       $i18n{toolbarLoadUnpacked}
+     </cr-button>
++<if expr="is_android">
++    <cr-button id="importPackage" @click="${this.onImportPackageClick_}">
++      $i18n{toolbarImportPackage}
++    </cr-button>
++</if>
+     <cr-button id="packExtensions" @click="${this.onPackClick_}">
+       $i18n{toolbarPack}
+     </cr-button>
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index 178a09a..7c048c6 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -29,6 +29,9 @@ export interface ToolbarDelegate {
+   /** Opens the dialog to load unpacked extensions. */
+   loadUnpacked(): Promise<boolean>;
+ 
++  /** Opens the native Chrome extension package picker on Android. */
++  importPackage(): Promise<void>;
++
+   /** Updates all extensions. */
+   updateAllExtensions(extensions: chrome.developerPrivate.ExtensionInfo[]):
+       Promise<void>;
+@@ -39,6 +42,9 @@ class DummyToolbarDelegate {
+   loadUnpacked() {
+     return Promise.resolve(true);
+   }
++  importPackage() {
++    return Promise.resolve();
++  }
+   updateAllExtensions(_extensions: chrome.developerPrivate.ExtensionInfo[]) {
+     return Promise.resolve();
+   }
+@@ -194,6 +200,16 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+     chrome.metricsPrivate.recordUserAction('Options_LoadUnpackedExtension');
+   }
+ 
++  protected async onImportPackageClick_() {
++    const toast = getToastManager();
++    try {
++      await this.delegate.importPackage();
++      toast.show(this.i18n('toolbarLoadUnpackedDone'));
++    } catch {
++      toast.show(this.i18n('toolbarImportPackageIncomplete'));
++    }
++  }
++
+   protected onPackClick_() {
+     chrome.metricsPrivate.recordUserAction('Options_PackExtension');
+     this.showPackDialog_ = true;
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 94c66bc..bc7ff8f 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -400,6 +400,9 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+       {"toolbarDevMode", IDS_EXTENSIONS_DEVELOPER_MODE},
+       {"toolbarLoadUnpacked", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED},
+       {"toolbarLoadUnpackedDone", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE},
++      {"toolbarImportPackage", IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE},
++      {"toolbarImportPackageIncomplete",
++       IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE_INCOMPLETE},
+       {"toolbarPack", IDS_EXTENSIONS_TOOLBAR_PACK},
+       {"toolbarUpdateNow", IDS_EXTENSIONS_TOOLBAR_UPDATE_NOW},
+       {"toolbarUpdateNowTooltip", IDS_EXTENSIONS_TOOLBAR_UPDATE_NOW_TOOLTIP},
+diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
+index d9b76df..43f6124 100644
+--- a/chrome/common/extensions/api/developer_private.webidl
++++ b/chrome/common/extensions/api/developer_private.webidl
+@@ -670,9 +670,9 @@ interface DeveloperPrivate {
+   // |PromiseValue|: error
+   static Promise<LoadError?> loadUnpacked(optional LoadUnpackedOptions options);
+ 
+-  // Installs the file that was dragged and dropped onto the associated
+-  // page.
+-  static Promise<undefined> installDroppedFile();
++  // Installs the file dropped onto the associated page. On Android,
++  // selectFile opens the native extension package picker instead.
++  static Promise<undefined> installDroppedFile(optional boolean selectFile);
+ 
+   // Notifies the browser that a user began a drag in order to install an
+   // extension.
+diff --git a/chrome/test/data/webui/extensions/test_service.ts b/chrome/test/data/webui/extensions/test_service.ts
+index dc3cc18..f90d41b 100644
+--- a/chrome/test/data/webui/extensions/test_service.ts
++++ b/chrome/test/data/webui/extensions/test_service.ts
+@@ -382,6 +382,10 @@ export class TestService extends TestBrowserProxy implements ServiceInterface {
+     this.methodCalled('installDroppedFile');
+   }
+ 
++  importPackage() {
++    return Promise.resolve();
++  }
++
+   getUserSiteSettings() {
+     this.methodCalled('getUserSiteSettings');
+     return Promise.resolve(this.userSiteSettings!);
+diff --git a/tools/typescript/definitions/developer_private.d.ts b/tools/typescript/definitions/developer_private.d.ts
+index 7e7fbc9..0a28c55 100644
+--- a/tools/typescript/definitions/developer_private.d.ts
++++ b/tools/typescript/definitions/developer_private.d.ts
+@@ -454,7 +454,7 @@ declare global {
+           Promise<ExtensionInfo[]>;
+       export function getExtensionSize(id: string): Promise<string>;
+       export function getProfileConfiguration(): Promise<ProfileInfo>;
+-      export function installDroppedFile(): Promise<void>;
++      export function installDroppedFile(selectFile?: boolean): Promise<void>;
+       export function loadUnpacked(options: LoadUnpackedOptions):
+           Promise<LoadError|null>;
+       export function notifyDragInstallInProgress(): void;

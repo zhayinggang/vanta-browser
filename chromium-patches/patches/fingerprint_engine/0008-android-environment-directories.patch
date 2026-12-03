@@ -1,0 +1,66 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -21,6 +21,7 @@
+ import org.chromium.base.ApplicationStatus;
+ import org.chromium.base.BundleUtils;
+ import org.chromium.base.CommandLineInitUtil;
++import org.chromium.base.CommandLine;
+ import org.chromium.base.ContextUtils;
+ import org.chromium.base.EarlyTraceEvent;
+ import org.chromium.base.IntentUtils;
+@@ -224,7 +225,21 @@
+             // (see ChildProcessService.java).
+             CommandLineInitUtil.initCommandLine(
+                     COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
+-            PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
++            // Select the environment before native Profile, cache and tab initialization.
++            CommandLine commandLine = CommandLine.getInstance();
++            if (commandLine.hasSwitch("vanta-android-environment")) {
++                String scope = commandLine.getSwitchValue("vanta-android-environment");
++                if (scope == null
++                        || !scope.matches("[0-9a-f]{64}")
++                        || commandLine.hasSwitch("user-data-dir")
++                        || commandLine.hasSwitch("disk-cache-dir")) {
++                    throw new IllegalArgumentException("Invalid Vanta Android environment");
++                }
++                String directorySuffix = "vanta_" + scope;
++                PathUtils.setPrivateDataDirectorySuffix(directorySuffix, directorySuffix);
++            } else {
++                PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
++            }
+             // Register for activity lifecycle callbacks. Must be done before any activities are
+             // created and is needed only by processes that use the ApplicationStatus api (which
+             // for Chrome is just the browser process).
+diff --git a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+--- a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
++++ b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+@@ -8,6 +8,7 @@
+ 
+ import androidx.annotation.VisibleForTesting;
+ 
++import org.chromium.base.CommandLine;
+ import org.chromium.base.ContextUtils;
+ import org.chromium.base.Log;
+ import org.chromium.base.ResettersForTesting;
+@@ -82,9 +83,18 @@
+         private static File sDirectory;
+ 
+         static {
++            String directoryName = BASE_STATE_FOLDER;
++            if (CommandLine.isInitialized()
++                    && CommandLine.getInstance().hasSwitch("vanta-android-environment")) {
++                String scope =
++                        CommandLine.getInstance().getSwitchValue("vanta-android-environment");
++                if (scope == null || !scope.matches("[0-9a-f]{64}")) {
++                    throw new IllegalArgumentException("Invalid Vanta Android environment");
++                }
++                directoryName += "_vanta_" + scope;
++            }
+             sDirectory =
+-                    ContextUtils.getApplicationContext()
+-                            .getDir(BASE_STATE_FOLDER, Context.MODE_PRIVATE);
++                    ContextUtils.getApplicationContext().getDir(directoryName, Context.MODE_PRIVATE);
+         }
+     }
+ 

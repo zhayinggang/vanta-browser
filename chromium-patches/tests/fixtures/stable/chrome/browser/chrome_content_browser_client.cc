@@ -11,6 +11,17 @@
 #include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/ai/ai_manager.h"
 
+
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#include "components/crash/content/browser/crash_handler_host_linux.h"
+#include "components/permissions/android/android_permission_util.h"
+#include "components/permissions/android/permissions_reprompt_controller_android.h"
+#endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+
   }
 
   std::string process_type =
@@ -62,3 +73,7 @@ ChromeContentBrowserClient::CreateLoginDelegate(
   // create a TGT using their credentials. Note that the credentials are NOT
   // passed to the browser and everything happens on OS level, hence we return
   // nullptr instead of LoginDelegate to fail authentication. (See b/260522530).
+
+  return prerender::ChromeNoStatePrefetchContentsDelegate::FromWebContents(
+             web_contents) != nullptr;
+}

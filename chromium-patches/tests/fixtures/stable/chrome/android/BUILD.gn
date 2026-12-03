@@ -1,0 +1,13 @@
+
+  generate_jni("base_module_jni") {
+    sources = [
+      "java/src/org/chromium/chrome/browser/init/InitializeFeatureList.java",
+    ]
+  }
+
+      "java/src/org/chromium/chrome/browser/base/SplitCompatRemoteViewsService.java",
+      "java/src/org/chromium/chrome/browser/base/SplitCompatUtils.java",
+      "java/src/org/chromium/chrome/browser/base/SplitPreloader.java",
+      "java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetService.java",
+      "java/src/org/chromium/chrome/browser/crash/ChromeMinidumpUploadJobService.java",
+      "java/src/org/chromium/chrome/browser/crash/MinidumpUploadService.java",

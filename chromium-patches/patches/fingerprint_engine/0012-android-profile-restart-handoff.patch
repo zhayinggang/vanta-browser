@@ -1,0 +1,92 @@
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 951769c..4cc90d8 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -212,13 +212,13 @@ by a child template that "extends" this file.
+         TODO(crbug.com/40715928): remove if this is replaced by an
+         alternate mechanism.
+       -->
+-      <queries>
+-        <package android:name="io.vanta.browser" />
+-        {% if enable_vr == "true" %}
+-          <package android:name="com.google.vr.vrcore" />
+-        {% endif %}
+-      </queries>
+     {% endif %}
++    <queries>
++      <package android:name="io.vanta.browser" />
++      {% if channel in ['default'] and enable_vr == "true" %}
++        <package android:name="com.google.vr.vrcore" />
++      {% endif %}
++    </queries>
+ 
+     <!-- Set android:largeHeap to "true" to allow more than the default
+          Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/BrowserRestartActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/BrowserRestartActivity.java
+index 6e617ca..52e0182 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/BrowserRestartActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/BrowserRestartActivity.java
+@@ -15,6 +15,7 @@ import org.chromium.base.ContextUtils;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.base.VantaAndroidProfileControl;
+ 
+ /**
+  * Kills and (optionally) restarts the main Chrome process, then immediately kills itself.
+@@ -33,6 +34,8 @@ public class BrowserRestartActivity extends Activity {
+             "org.chromium.chrome.browser.BrowserRestartActivity.main_pid";
+     public static final String EXTRA_RESTART =
+             "org.chromium.chrome.browser.BrowserRestartActivity.restart";
++    private static final String EXTRA_VANTA_HANDOFF =
++            "org.chromium.chrome.browser.BrowserRestartActivity.vanta_handoff";
+ 
+     /**
+      * Creates an Intent to start the {@link BrowserRestartActivity}.  Must only be called by the
+@@ -47,6 +50,7 @@ public class BrowserRestartActivity extends Activity {
+         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+         intent.putExtra(BrowserRestartActivity.EXTRA_MAIN_PID, Process.myPid());
+         intent.putExtra(BrowserRestartActivity.EXTRA_RESTART, restartChrome);
++        intent.putExtra(EXTRA_VANTA_HANDOFF, VantaAndroidProfileControl.isHandoffRequested());
+         return intent;
+     }
+ 
+@@ -66,8 +70,13 @@ public class BrowserRestartActivity extends Activity {
+         boolean restart =
+                 IntentUtils.safeGetBooleanExtra(
+                         intent, BrowserRestartActivity.EXTRA_RESTART, false);
++        Context context = ContextUtils.getApplicationContext();
++        if (IntentUtils.safeGetBooleanExtra(intent, EXTRA_VANTA_HANDOFF, false)) {
++            // An activation can replace a deactivation while the old process is closing.
++            // Decide after killing that process; the latest durable selection wins.
++            restart = VantaAndroidProfileControl.shouldRelaunchAfterHandoff(context);
++        }
+         if (restart) {
+-            Context context = ContextUtils.getApplicationContext();
+             Intent restartIntent = new Intent(Intent.ACTION_MAIN);
+             restartIntent.setPackage(context.getPackageName());
+             restartIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+index e56d54b..9759258 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -213,6 +213,19 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+         checkForHandoff();
+     }
+ 
++    public static boolean isHandoffRequested() {
++        return sHandoffRequested;
++    }
++
++    public static boolean shouldRelaunchAfterHandoff(Context context) {
++        try {
++            State current = locked(context, VantaAndroidProfileControl::read);
++            return current != null && current.selection() != null;
++        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException e) {
++            return false;
++        }
++    }
++
+     private static void checkForHandoff() {
+         Context context = sBrowser;
+         Consumer<Boolean> terminate = sTerminateBrowser;

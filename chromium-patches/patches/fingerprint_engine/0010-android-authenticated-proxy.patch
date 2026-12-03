@@ -1,0 +1,86 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -58,10 +58,12 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/login_delegate.h"
++#endif
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+-#include "base/memory/weak_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+-#include "content/public/browser/login_delegate.h"
+ #include "vanta/auth_strip/launch_channel.h"
+ #endif
+ #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
+@@ -665,9 +667,14 @@
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/device_info.h"
++#include "base/android/jni_array.h"
++#include "base/android/jni_string.h"
+ #include "components/crash/content/browser/crash_handler_host_linux.h"
+ #include "components/permissions/android/android_permission_util.h"
+ #include "components/permissions/android/permissions_reprompt_controller_android.h"
++
++// Must come after all headers that specialize ToJniType().
++#include "chrome/android/base_module_jni/VantaAndroidProfileControl_jni.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+@@ -7566,7 +7573,7 @@
+       ->CreateClientCertStore();
+ }
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+ namespace {
+ class VantaProxyLogin final : public content::LoginDelegate {
+  public:
+@@ -7612,6 +7619,26 @@
+           std::move(auth_required_callback),
+           net::AuthCredentials(base::UTF8ToUTF16(credentials->first),
+                                base::UTF8ToUTF16(credentials->second)));
++    }
++  }
++#elif BUILDFLAG(IS_ANDROID)
++  base::FilePath directory;
++  if (first_auth_attempt && auth_info.is_proxy && auth_info.scheme == "basic" &&
++      browser_context && !browser_context->IsOffTheRecord() &&
++      base::PathService::Get(chrome::DIR_USER_DATA, &directory) &&
++      browser_context->GetPath() == directory.AppendASCII("Default")) {
++    JNIEnv* env = jni_zero::AttachCurrentThread();
++    auto result = Java_VantaAndroidProfileControl_getProxyCredentials(
++        env, auth_info.challenger.scheme(), auth_info.challenger.host(),
++        auth_info.challenger.port());
++    if (!result.is_null()) {
++      std::vector<std::u16string> credentials;
++      base::android::AppendJavaStringArrayToStringVector(env, result, &credentials);
++      if (credentials.size() == 2 && !credentials[0].empty()) {
++        return std::make_unique<VantaProxyLogin>(
++            std::move(auth_required_callback),
++            net::AuthCredentials(credentials[0], credentials[1]));
++      }
+     }
+   }
+ #endif
+@@ -10197,3 +10224,7 @@
+   return prerender::ChromeNoStatePrefetchContentsDelegate::FromWebContents(
+              web_contents) != nullptr;
+ }
++
++#if BUILDFLAG(IS_ANDROID)
++DEFINE_JNI(VantaAndroidProfileControl)
++#endif
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -62,4 +62,4 @@
+     private static final int MAX_RETIRED_EPOCHS = 32;
+-    private static final boolean ENABLE_PROXY_AUTH = false;
++    private static final boolean ENABLE_PROXY_AUTH = true;
+     private static final Pattern SCOPE = Pattern.compile("[0-9a-f]{64}");
+     private static final Pattern HOST_LABEL =

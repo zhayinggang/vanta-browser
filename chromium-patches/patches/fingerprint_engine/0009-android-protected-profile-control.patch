@@ -1,0 +1,530 @@
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 31655cd..1613f5e 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -2175,6 +2175,7 @@ if (_is_default_toolchain) {
+ 
+   generate_jni("base_module_jni") {
+     sources = [
++      "java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java",
+       "java/src/org/chromium/chrome/browser/init/InitializeFeatureList.java",
+     ]
+   }
+@@ -2207,6 +2208,7 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/base/SplitCompatRemoteViewsService.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatUtils.java",
+       "java/src/org/chromium/chrome/browser/base/SplitPreloader.java",
++      "java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java",
+       "java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetService.java",
+       "java/src/org/chromium/chrome/browser/crash/ChromeMinidumpUploadJobService.java",
+       "java/src/org/chromium/chrome/browser/crash/MinidumpUploadService.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 6b86cc1..951769c 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -155,6 +155,9 @@ by a child template that "extends" this file.
+     <uses-permission-sdk-23 android:name="android.permission.HAND_TRACKING" />
+     {% endif %}
+ 
++    <permission android:name="io.vanta.browser.permission.CHROMIUM_CONTROL"
++        android:protectionLevel="signature" />
++    <uses-permission android:name="io.vanta.browser.permission.CHROMIUM_CONTROL" />
+     <permission android:name="{{ manifest_package }}.permission.CHILD_SERVICE" android:protectionLevel="signature" />
+     <permission android:name="{{ manifest_package }}.permission.READ_WRITE_BOOKMARK_FOLDERS" android:protectionLevel="signatureOrSystem" />
+     <permission android:name="{{ manifest_package }}.TOS_ACKED" android:protectionLevel="signatureOrSystem" />
+@@ -210,6 +213,7 @@ by a child template that "extends" this file.
+         alternate mechanism.
+       -->
+       <queries>
++        <package android:name="io.vanta.browser" />
+         {% if enable_vr == "true" %}
+           <package android:name="com.google.vr.vrcore" />
+         {% endif %}
+@@ -1447,6 +1451,12 @@ by a child template that "extends" this file.
+ 
+       <!-- These providers are declared in the base module to give the chrome
+            split preloader more time to work. -->
++      <provider android:name="org.chromium.chrome.browser.base.VantaAndroidProfileControl"
++          android:authorities="{{ manifest_package }}.vanta.profile"
++          android:exported="true"
++          android:permission="io.vanta.browser.permission.CHROMIUM_CONTROL"
++          android:process=":vanta_profile_control" />
++
+       <provider android:name="org.chromium.chrome.browser.util.ChromeFileProvider"
+           android:authorities="{{ manifest_package }}.FileProvider"
+           android:exported="false"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+index a729741..7f2d03f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -227,6 +227,7 @@ public class SplitCompatApplication extends Application {
+                     COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
+             // Select the environment before native Profile, cache and tab initialization.
+             CommandLine commandLine = CommandLine.getInstance();
++            VantaAndroidProfileControl.prepareBrowserStartup(this, commandLine);
+             if (commandLine.hasSwitch("vanta-android-environment")) {
+                 String scope = commandLine.getSwitchValue("vanta-android-environment");
+                 if (scope == null
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+new file mode 100644
+index 0000000..78c1eb5
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -0,0 +1,437 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.base;
++
++import android.content.BroadcastReceiver;
++import android.content.ContentProvider;
++import android.content.ContentValues;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.pm.PackageManager;
++import android.database.Cursor;
++import android.net.InetAddresses;
++import android.net.Uri;
++import android.os.Binder;
++import android.os.Build;
++import android.os.Bundle;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.util.AtomicFile;
++
++import org.jni_zero.CalledByNative;
++import org.jni_zero.JniType;
++
++import org.chromium.base.CommandLine;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileNotFoundException;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.RandomAccessFile;
++import java.nio.channels.FileLock;
++import java.nio.charset.StandardCharsets;
++import java.security.GeneralSecurityException;
++import java.security.KeyStore;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++import java.util.UUID;
++import java.util.function.Consumer;
++import java.util.regex.Pattern;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++
++/** Signature-restricted handoff of one runtime configuration to the browser process. */
++@NullMarked
++public final class VantaAndroidProfileControl extends ContentProvider {
++    private static final String HOST_PACKAGE = "io.vanta.browser";
++    private static final String PERMISSION = HOST_PACKAGE + ".permission.CHROMIUM_CONTROL";
++    private static final String SWITCH = "vanta-android-environment";
++    private static final String KEY_ALIAS = "vanta.chromium.profile-control.v1";
++    private static final String RECORD = "vanta_profile_control";
++    private static final String ACTION_SUFFIX = ".VANTA_PROFILE_CHANGED";
++    private static final byte[] RECORD_AAD = KEY_ALIAS.getBytes(StandardCharsets.UTF_8);
++    private static final int NONCE_LENGTH = 12;
++    private static final int MAX_RECORD_BYTES = 8192;
++    private static final int MAX_RETIRED_EPOCHS = 32;
++    private static final boolean ENABLE_PROXY_AUTH = false;
++    private static final Pattern SCOPE = Pattern.compile("[0-9a-f]{64}");
++    private static final Pattern HOST_LABEL =
++            Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
++
++    // These fields are used only by the main browser process on its UI thread.
++    private static @Nullable Context sBrowser;
++    private static @Nullable State sStartup;
++    private static @Nullable Consumer<Boolean> sTerminateBrowser;
++    private static boolean sHandoffRequested;
++
++    private record Proxy(String scheme, String host, int port, String username, String password) {
++        String server() {
++            String address = host.contains(":") ? "[" + host + "]" : host;
++            return scheme + "://" + address + ":" + port;
++        }
++
++        JSONObject toJson() throws JSONException {
++            return new JSONObject().put("scheme", scheme).put("host", host).put("port", port)
++                    .put("username", username).put("password", password);
++        }
++    }
++
++    private record Selection(String scope, @Nullable Proxy proxy) {}
++
++    private record State(
++            String epoch, long generation, @Nullable Selection selection, List<String> retired) {
++        JSONObject toJson() throws JSONException {
++            JSONObject json = new JSONObject().put("version", 1).put("epoch", epoch)
++                    .put("generation", generation).put("retired", new JSONArray(retired));
++            if (selection != null) {
++                json.put("scope", selection.scope());
++                if (selection.proxy() != null) json.put("proxy", selection.proxy().toJson());
++            }
++            return json;
++        }
++    }
++
++    @Override
++    public boolean onCreate() {
++        return true;
++    }
++
++    @Override
++    public Bundle call(String method, @Nullable String arg, @Nullable Bundle extras) {
++        Context context = Objects.requireNonNull(getContext());
++        Bundle response = new Bundle();
++        response.putBoolean("accepted", false);
++        if (!HOST_PACKAGE.equals(getCallingPackage())
++                || context.checkPermission(PERMISSION, Binder.getCallingPid(), Binder.getCallingUid())
++                        != PackageManager.PERMISSION_GRANTED
++                || context.getPackageManager().checkSignatures(context.getPackageName(), HOST_PACKAGE)
++                        != PackageManager.SIGNATURE_MATCH
++                || arg != null
++                || extras == null
++                || !(method.equals("activate") || method.equals("deactivate"))) {
++            return response;
++        }
++
++        long identity = Binder.clearCallingIdentity();
++        try {
++            String epoch = requireEpoch(extras.getString("hostEpoch"));
++            long generation = extras.getLong("generation", -1);
++            if (generation <= 0) return response;
++            boolean activating = method.equals("activate");
++            Selection selection = activating
++                    ? new Selection(requireScope(extras.getString("scope")), proxyFromBundle(extras))
++                    : null;
++            boolean accepted = locked(context, file -> {
++                State previous = read(file);
++                if (previous == null && !activating) return false;
++
++                List<String> retired = previous == null ? new ArrayList<>() : new ArrayList<>(previous.retired());
++                if (previous != null && previous.epoch().equals(epoch)) {
++                    if (generation < previous.generation()) return false;
++                    if (generation == previous.generation()
++                            && activating && !Objects.equals(selection, previous.selection())) {
++                        return false;
++                    }
++                } else if (previous != null) {
++                    if (!activating || retired.contains(epoch)) return false;
++                    retired.add(previous.epoch());
++                    if (retired.size() > MAX_RETIRED_EPOCHS) retired.remove(0);
++                }
++
++                State next = new State(epoch, generation, selection, retired);
++                if (next.equals(previous)) return true;
++                write(file, next);
++                return next.equals(read(file));
++            });
++            if (accepted) {
++                context.sendBroadcast(new Intent(context.getPackageName() + ACTION_SUFFIX)
++                        .setPackage(context.getPackageName()), PERMISSION);
++                response.putBoolean("accepted", true);
++            }
++        } catch (IllegalArgumentException | IOException | GeneralSecurityException | JSONException e) {
++            // Do not log input, ciphertext or security-provider errors.
++        } finally {
++            Binder.restoreCallingIdentity(identity);
++        }
++        return response;
++    }
++
++    static void prepareBrowserStartup(Context context, CommandLine commandLine) {
++        sBrowser = context;
++        BroadcastReceiver receiver = new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context context, Intent intent) {
++                checkForHandoff();
++            }
++        };
++        IntentFilter filter = new IntentFilter(context.getPackageName() + ACTION_SUFFIX);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            context.registerReceiver(receiver, filter, PERMISSION, null, Context.RECEIVER_NOT_EXPORTED);
++        } else {
++            context.registerReceiver(receiver, filter, PERMISSION, null);
++        }
++        try {
++            sStartup = locked(context, VantaAndroidProfileControl::read);
++        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException e) {
++            // A damaged managed record must never open the ordinary Chrome profile.
++            throw new IllegalStateException("Vanta browser profile configuration is unavailable");
++        }
++        if (sStartup == null) return;
++        commandLine.removeSwitch(SWITCH);
++        Selection selection = sStartup.selection();
++        if (selection == null) return;
++        for (String name : List.of("user-data-dir", "disk-cache-dir", "profile-directory", "incognito",
++                "no-proxy-server", "proxy-server", "proxy-pac-url", "proxy-auto-detect", "proxy-bypass-list")) {
++            commandLine.removeSwitch(name);
++        }
++        commandLine.appendSwitchWithValue(SWITCH, selection.scope());
++        Proxy proxy = selection.proxy();
++        if (proxy == null) {
++            commandLine.appendSwitch("no-proxy-server");
++        } else {
++            commandLine.appendSwitchWithValue("proxy-server", proxy.server());
++        }
++    }
++
++    public static void onBrowserRuntimeReady(Consumer<Boolean> terminateBrowser) {
++        sTerminateBrowser = terminateBrowser;
++        checkForHandoff();
++    }
++
++    private static void checkForHandoff() {
++        Context context = sBrowser;
++        Consumer<Boolean> terminate = sTerminateBrowser;
++        if (context == null || terminate == null || sHandoffRequested) return;
++        try {
++            State next = locked(context, VantaAndroidProfileControl::read);
++            if (sameActivation(sStartup, next)) return;
++            sHandoffRequested = true;
++            terminate.accept(next != null && next.selection() != null);
++        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException e) {
++            sHandoffRequested = true;
++            terminate.accept(false);
++        }
++    }
++
++    private static boolean sameActivation(@Nullable State a, @Nullable State b) {
++        boolean inactiveA = a == null || a.selection() == null;
++        boolean inactiveB = b == null || b.selection() == null;
++        return (inactiveA && inactiveB)
++                || (a != null && b != null && a.epoch().equals(b.epoch())
++                        && a.generation() == b.generation() && Objects.equals(a.selection(), b.selection()));
++    }
++
++    @CalledByNative
++    static @Nullable String[] getProxyCredentials(
++            @JniType("std::string") String scheme, @JniType("std::string") String host, int port) {
++        Context context = sBrowser;
++        State startup = sStartup;
++        Selection selection = startup == null ? null : startup.selection();
++        Proxy proxy = selection == null ? null : selection.proxy();
++        if (!ENABLE_PROXY_AUTH || context == null || proxy == null || proxy.username().isEmpty()
++                || sHandoffRequested || !proxy.scheme().equals(scheme) || proxy.port() != port) {
++            return null;
++        }
++        try {
++            if (!proxy.host().equals(canonicalHost(host))
++                    || !sameActivation(startup, locked(context, VantaAndroidProfileControl::read))) {
++                return null;
++            }
++            return new String[] {proxy.username(), proxy.password()};
++        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException e) {
++            return null;
++        }
++    }
++
++    private static String requireScope(@Nullable String scope) {
++        if (scope == null || !SCOPE.matcher(scope).matches()) {
++            throw new IllegalArgumentException("Invalid Vanta profile scope");
++        }
++        return scope;
++    }
++
++    private static String requireEpoch(@Nullable String epoch) {
++        if (epoch == null || epoch.length() != 36 || !UUID.fromString(epoch).toString().equals(epoch)) {
++            throw new IllegalArgumentException("Invalid Vanta host epoch");
++        }
++        return epoch;
++    }
++
++    private static String canonicalHost(String host) {
++        if (host.isEmpty() || host.length() > 253) {
++            throw new IllegalArgumentException("Invalid Vanta proxy host");
++        }
++        String lower = host.toLowerCase(Locale.ROOT);
++        if (lower.startsWith("[") && lower.endsWith("]")) {
++            lower = lower.substring(1, lower.length() - 1);
++        }
++        if (lower.contains(":") || lower.matches("[0-9.]+")) {
++            if (lower.contains("%")) throw new IllegalArgumentException("Invalid Vanta proxy host");
++            return InetAddresses.parseNumericAddress(lower).getHostAddress();
++        }
++        for (String label : lower.split("\\.", -1)) {
++            if (!HOST_LABEL.matcher(label).matches()) {
++                throw new IllegalArgumentException("Invalid Vanta proxy host");
++            }
++        }
++        return lower;
++    }
++
++    private static Proxy validateProxy(
++            String scheme, String host, int port, String username, String password) {
++        if (!(scheme.equals("http") || scheme.equals("https") || scheme.equals("socks5"))
++                || port < 1 || port > 65535
++                || username.isEmpty() != password.isEmpty()
++                || (!username.isEmpty() && (!ENABLE_PROXY_AUTH || scheme.equals("socks5")))
++                || username.length() > 256 || password.length() > 1024
++                || username.chars().anyMatch(Character::isISOControl)
++                || password.chars().anyMatch(Character::isISOControl)) {
++            throw new IllegalArgumentException("Invalid or unsupported Vanta proxy");
++        }
++        return new Proxy(scheme, canonicalHost(host), port, username, password);
++    }
++
++    private static @Nullable Proxy proxyFromBundle(Bundle extras) {
++        String scheme = extras.getString("proxyScheme");
++        String host = extras.getString("proxyHost");
++        int port = extras.getInt("proxyPort", -1);
++        String username = extras.getString("proxyUsername", "");
++        String password = extras.getString("proxyPassword", "");
++        if (scheme == null && host == null && port == -1 && username.isEmpty() && password.isEmpty()) {
++            return null;
++        }
++        if (scheme == null || host == null) throw new IllegalArgumentException("Incomplete Vanta proxy");
++        return validateProxy(scheme, host, port, username, password);
++    }
++
++    private interface DiskOperation<T extends @Nullable Object> {
++        T apply(AtomicFile file) throws IOException, GeneralSecurityException, JSONException;
++    }
++
++    private static synchronized <T extends @Nullable Object> T locked(
++            Context context, DiskOperation<T> operation)
++            throws IOException, GeneralSecurityException, JSONException {
++        File directory = context.getNoBackupFilesDir();
++        try (RandomAccessFile lockFile = new RandomAccessFile(new File(directory, RECORD + ".lock"), "rw");
++                FileLock lock = lockFile.getChannel().lock()) {
++            return operation.apply(new AtomicFile(new File(directory, RECORD)));
++        }
++    }
++
++    private static SecretKey key(boolean create) throws GeneralSecurityException, IOException {
++        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
++        keyStore.load(null);
++        if (keyStore.getKey(KEY_ALIAS, null) instanceof SecretKey key) return key;
++        if (!create) throw new GeneralSecurityException("Vanta record key unavailable");
++        KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
++        keyGenerator.init(new KeyGenParameterSpec.Builder(
++                KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                .setKeySize(256).build());
++        return keyGenerator.generateKey();
++    }
++
++    private static @Nullable State read(AtomicFile file)
++            throws IOException, GeneralSecurityException, JSONException {
++        byte[] record = new byte[MAX_RECORD_BYTES + 1];
++        int count = 0;
++        try (FileInputStream input = file.openRead()) {
++            while (count < record.length) {
++                int read = input.read(record, count, record.length - count);
++                if (read == -1) break;
++                count += read;
++            }
++        } catch (FileNotFoundException e) {
++            if (!file.getBaseFile().exists()
++                    && !new File(file.getBaseFile().getPath() + ".bak").exists()) return null;
++            throw e;
++        }
++        if (count <= NONCE_LENGTH || count > MAX_RECORD_BYTES) {
++            throw new IOException("Invalid Vanta control record");
++        }
++        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(Cipher.DECRYPT_MODE, key(false),
++                new GCMParameterSpec(128, Arrays.copyOf(record, NONCE_LENGTH)));
++        cipher.updateAAD(RECORD_AAD);
++        JSONObject payload = new JSONObject(new String(cipher.doFinal(
++                record, NONCE_LENGTH, count - NONCE_LENGTH), StandardCharsets.UTF_8));
++        long generation = payload.getLong("generation");
++        JSONArray epochs = payload.getJSONArray("retired");
++        if (payload.getInt("version") != 1 || generation <= 0 || epochs.length() > MAX_RETIRED_EPOCHS) {
++            throw new IOException("Invalid Vanta control record");
++        }
++        List<String> retired = new ArrayList<>(epochs.length());
++        for (int i = 0; i < epochs.length(); ++i) retired.add(requireEpoch(epochs.getString(i)));
++        JSONObject endpoint = payload.optJSONObject("proxy");
++        Proxy proxy = endpoint == null ? null : validateProxy(
++                endpoint.getString("scheme"), endpoint.getString("host"), endpoint.getInt("port"),
++                endpoint.getString("username"), endpoint.getString("password"));
++        Selection selection = payload.has("scope")
++                ? new Selection(requireScope(payload.getString("scope")), proxy) : null;
++        return new State(requireEpoch(payload.getString("epoch")), generation, selection, retired);
++    }
++
++    private static void write(AtomicFile file, State state)
++            throws IOException, GeneralSecurityException, JSONException {
++        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(Cipher.ENCRYPT_MODE, key(true));
++        cipher.updateAAD(RECORD_AAD);
++        byte[] nonce = cipher.getIV();
++        byte[] ciphertext = cipher.doFinal(state.toJson().toString().getBytes(StandardCharsets.UTF_8));
++        if (nonce.length != NONCE_LENGTH || nonce.length + ciphertext.length > MAX_RECORD_BYTES) {
++            throw new IOException("Invalid Vanta control record");
++        }
++        FileOutputStream output = file.startWrite();
++        try {
++            output.write(nonce);
++            output.write(ciphertext);
++            file.finishWrite(output);
++        } catch (IOException | RuntimeException e) {
++            file.failWrite(output);
++            throw e;
++        }
++    }
++
++    @Override
++    public @Nullable Cursor query(Uri uri, @Nullable String[] projection, @Nullable String selection,
++            @Nullable String[] selectionArgs, @Nullable String sortOrder) {
++        throw new UnsupportedOperationException();
++    }
++
++    @Override
++    public @Nullable String getType(Uri uri) {
++        return null;
++    }
++
++    @Override
++    public @Nullable Uri insert(Uri uri, @Nullable ContentValues values) {
++        throw new UnsupportedOperationException();
++    }
++
++    @Override
++    public int delete(Uri uri, @Nullable String selection, @Nullable String[] selectionArgs) {
++        throw new UnsupportedOperationException();
++    }
++
++    @Override
++    public int update(Uri uri, @Nullable ContentValues values, @Nullable String selection,
++            @Nullable String[] selectionArgs) {
++        throw new UnsupportedOperationException();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+index 9f6267c..18e6c35 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+@@ -54,6 +54,7 @@ import org.chromium.chrome.browser.app.bluetooth.BluetoothNotificationService;
+ import org.chromium.chrome.browser.app.flags.ChromeCachedFlags;
+ import org.chromium.chrome.browser.app.usb.UsbNotificationService;
+ import org.chromium.chrome.browser.backup.ChromeBackupAgentImpl;
++import org.chromium.chrome.browser.base.VantaAndroidProfileControl;
+ import org.chromium.chrome.browser.bluetooth.BluetoothNotificationManager;
+ import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+ import org.chromium.chrome.browser.bookmarkswidget.BookmarkWidgetProvider;
+@@ -294,6 +295,7 @@ public class ProcessInitializationHandler {
+         // initialized early so that ApplicationLifetime.terminate() can restart the process
+         // if a locale change occurs before post-native initialization.
+         ChromeLifetimeController.initialize();
++        VantaAndroidProfileControl.onBrowserRuntimeReady(ApplicationLifetime::terminate);
+         ApplicationStatus.registerStateListenerForAllActivities(
+                 (_, newState) -> {
+                     if (newState == ActivityState.CREATED || newState == ActivityState.DESTROYED) {

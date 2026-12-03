@@ -98,6 +98,7 @@ private class NativeCoreSession(private val handle: CoreClient) : CoreSession {
 /** Runtime configuration lives only at the native window boundary. */
 internal class WindowBinding(
     val generation: Long,
+    val scope: String,
     val profileId: String,
     val directory: File,
     val fingerprintJson: String,
@@ -105,22 +106,24 @@ internal class WindowBinding(
 )
 
 internal interface ProfileWindow {
-    fun attach(binding: WindowBinding)
-    fun detach()
+    suspend fun attach(binding: WindowBinding): Boolean
+    suspend fun detach(generation: Long)
+    fun launch() = Unit
 }
 
-/** One configuration slot for the single native window, ready for the Chromium adapter. */
+/** In-process window binding for host tests. */
 internal class SingleWindow : ProfileWindow {
     @Volatile
     var active: WindowBinding? = null
         private set
 
-    override fun attach(binding: WindowBinding) {
+    override suspend fun attach(binding: WindowBinding): Boolean {
         active = binding
+        return true
     }
 
-    override fun detach() {
-        active = null
+    override suspend fun detach(generation: Long) {
+        if (active?.generation == generation) active = null
     }
 }
 
@@ -146,8 +149,10 @@ internal class CoreHost(
     val bookmarkBar = BookmarkBar(scope)
 
     private val connectionLock = Mutex()
+    private val windowLock = Mutex()
     private val bookmarkGeneration = AtomicLong()
     private var profileGeneration = 0L
+    private var browserGeneration: Long? = null
     private var foreground = false
     private var online = false
     private var authChange: AuthChange? = null
@@ -215,6 +220,12 @@ internal class CoreHost(
     suspend fun logout(clearLocalData: Boolean = false): Unit = changeAuth(AuthChange.LOGOUT) {
         invalidateWindow()
         unbindBookmarks()
+        val browserFailure = try {
+            retireWindow()
+            null
+        } catch (error: SdkException) {
+            error
+        }
         try {
             it.sdk.logout(clearLocalData)
             if (connection === it) applyAuth(it, AuthState.SignedOut)
@@ -226,6 +237,7 @@ internal class CoreHost(
             }
             throw error
         }
+        browserFailure?.let { failure -> if (browserGeneration != null) throw failure }
     }
 
     private suspend fun <T> changeAuth(action: AuthChange, call: suspend (Connection) -> T): T =
@@ -250,13 +262,14 @@ internal class CoreHost(
         profiles
     }
 
-    suspend fun selectProfile(id: String, bookmarkMode: BookmarkSyncMode): Boolean = withContext(ui) {
+    suspend fun selectProfile(id: String): Boolean = withContext(ui) {
         val connected = connection ?: throw SdkException.Closed()
         val session = requireSession()
         val profileId = canonicalUUID(id)
-        invalidateWindow()
-        val generation = profileGeneration
-        bindBookmarks(connected, bookmarkScope(profileId, bookmarkMode))
+        val generation = invalidateWindow()
+        bindBookmarks(connected, BookmarkBar.ACCOUNT_SCOPE)
+        retireWindow()
+        if (!currentProfile(connected, session, generation)) return@withContext false
         val runtime = try {
             connected.sdk.getProfile(profileId)
         } catch (error: Exception) {
@@ -266,15 +279,41 @@ internal class CoreHost(
         }
         if (!currentProfile(connected, session, generation)) return@withContext false
         if (runtime.profile.id != profileId) throw SdkException.InvalidArgument()
+        val origin = connected.config.apiOrigin
+        val accountId = canonicalUUID(session.userId)
         val directory = withContext(io) {
-            privateDirectory(privateFiles, "profiles", digest(connected.config.apiOrigin), canonicalUUID(session.userId), profileId)
+            privateDirectory(privateFiles, "profiles", digest(origin), accountId, profileId)
         }
-        currentCoroutineContext().ensureActive()
-        if (!currentProfile(connected, session, generation)) return@withContext false
-        bindBookmarks(connected, bookmarkScope(profileId, runtime.profile.bookmarkSyncMode))
-        window.attach(WindowBinding(generation, profileId, directory, runtime.fingerprintJson, runtime.proxy?.copy()))
-        mutableState.value = mutableState.value.copy(profile = runtime.profile)
-        true
+        val binding = WindowBinding(
+            generation, digest("$origin\n$accountId\n$profileId"), profileId,
+            directory, runtime.fingerprintJson, runtime.proxy?.copy(),
+        )
+        windowLock.withLock {
+            if (!currentProfile(connected, session, generation)) return@withLock false
+            browserGeneration = generation
+            try {
+                val accepted = withContext(io) { window.attach(binding) }
+                if (!accepted) {
+                    browserGeneration = null
+                    throw SdkException.Unavailable()
+                }
+                currentCoroutineContext().ensureActive()
+                if (!currentProfile(connected, session, generation)) {
+                    clearWindowLocked(generation)
+                    return@withLock false
+                }
+                bindBookmarks(connected, bookmarkScope(profileId, runtime.profile.bookmarkSyncMode))
+                window.launch()
+                mutableState.value = mutableState.value.copy(profile = runtime.profile)
+                true
+            } catch (failure: Throwable) {
+                if (browserGeneration == generation) runCatching { clearWindowLocked(generation) }
+                if (currentProfile(connected, session, generation)) {
+                    bindBookmarks(connected, BookmarkBar.ACCOUNT_SCOPE)
+                }
+                throw failure
+            }
+        }
     }
 
     suspend fun disconnect(): Unit = withContext(ui) {
@@ -286,11 +325,17 @@ internal class CoreHost(
             active.events.cancel()
             active.receiver?.cancel()
             mutableState.value = HostState()
-            withContext(NonCancellable) { active.sdk.shutdown() }
+            withContext(NonCancellable) {
+                try {
+                    retireWindow()
+                } finally {
+                    active.sdk.shutdown()
+                }
+            }
         }
     }
 
-    private fun applyEvent(active: Connection, event: CoreEvent) {
+    private suspend fun applyEvent(active: Connection, event: CoreEvent) {
         when (event) {
             is CoreEvent.Auth -> {
                 if (authChange != AuthChange.LOGOUT || event.state !is AuthState.Active) {
@@ -302,15 +347,23 @@ internal class CoreHost(
         }
     }
 
-    private fun applyAuth(active: Connection, auth: AuthState) {
+    private suspend fun applyAuth(active: Connection, auth: AuthState) {
         val before = (mutableState.value.auth as? AuthState.Active)?.session
         val after = (auth as? AuthState.Active)?.session
-        if (!sameSession(before, after)) {
+        val switched = !sameSession(before, after)
+        if (switched) {
             invalidateWindow()
             unbindBookmarks()
         }
         mutableState.value = mutableState.value.copy(auth = auth)
         if (after != null && bookmarkScope == null) bindBookmarks(active, BookmarkBar.ACCOUNT_SCOPE)
+        if (switched) {
+            try {
+                retireWindow()
+            } catch (_: SdkException) {
+                // Keep the old generation for retry without retaining its credentials or host state.
+            }
+        }
     }
 
     private fun bindBookmarks(active: Connection, scopeId: String) {
@@ -351,10 +404,22 @@ internal class CoreHost(
         bookmarkBar.unbind()
     }
 
-    private fun invalidateWindow() {
-        profileGeneration++
-        window.detach()
+    private fun invalidateWindow(): Long {
+        val generation = ++profileGeneration
         mutableState.value = mutableState.value.copy(profile = null)
+        return generation
+    }
+
+    private suspend fun retireWindow() = withContext(NonCancellable) {
+        windowLock.withLock {
+            val retired = browserGeneration
+            if (retired != null && retired != profileGeneration) clearWindowLocked(retired)
+        }
+    }
+
+    private suspend fun clearWindowLocked(generation: Long) = withContext(NonCancellable) {
+        withContext(io) { window.detach(generation) }
+        browserGeneration = null
     }
 
     private fun currentProfile(active: Connection, session: AuthSession, generation: Long) =

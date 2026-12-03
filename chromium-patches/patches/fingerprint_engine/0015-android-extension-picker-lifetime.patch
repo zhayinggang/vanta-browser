@@ -1,0 +1,149 @@
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index f223011..ad5929f 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -1126,10 +1126,14 @@ DeveloperPrivateInstallDroppedFileFunction::Run() {
+     if (!android_select_file_dialog_) {
+       return RespondNow(Error(kCouldNotShowSelectFileDialogError));
+     }
++    // The picker stores a raw listener. Retain this function until selection,
++    // cancellation or BrowserContext shutdown, including synchronous callbacks.
++    AddRef();
++    auto picker = android_select_file_dialog_;
+     // Use the document provider directly. Android providers need not agree
+     // on MIME types for CRX files; the importer validates the selection.
+-    android_select_file_dialog_->SetOpenDocumentReadOnly();
+-    android_select_file_dialog_->SelectFile(
++    picker->SetOpenDocumentReadOnly();
++    picker->SelectFile(
+         ui::SelectFileDialog::SELECT_OPEN_FILE,
+         l10n_util::GetStringUTF16(IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE),
+         base::FilePath(), /*file_types=*/nullptr, /*file_type_index=*/0,
+@@ -1210,17 +1214,38 @@ bool DeveloperPrivateInstallDroppedFileFunction::CanImportAndroidPackage() {
+               ->BlocklistedByDefault();
+ }
+ 
++bool DeveloperPrivateInstallDroppedFileFunction::DetachAndroidFilePicker() {
++  if (!android_select_file_dialog_) {
++    return false;
++  }
++  android_select_file_dialog_->ListenerDestroyed();
++  android_select_file_dialog_.reset();
++  return true;
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::OnBrowserContextShutdown() {
++  if (DetachAndroidFilePicker()) {
++    Release();  // Matched by the AddRef() before opening the picker.
++  }
++  // The prompt can own a callback retaining us while waiting for an icon.
++  android_zip_prompt_.reset();
++}
++
+ void DeveloperPrivateInstallDroppedFileFunction::FileSelected(
+     const ui::SelectedFileInfo& file,
+     int index) {
+-  android_select_file_dialog_.reset();
+-  StartAndroidPackageImport(
+-      ui::FileInfo(file.path(), base::FilePath(file.display_name)));
++  if (DetachAndroidFilePicker()) {
++    StartAndroidPackageImport(
++        ui::FileInfo(file.path(), base::FilePath(file.display_name)));
++    Release();  // The worker reply now retains us, unless we already replied.
++  }
+ }
+ 
+ void DeveloperPrivateInstallDroppedFileFunction::FileSelectionCanceled() {
+-  android_select_file_dialog_.reset();
+-  Respond(Error(kFileSelectionCanceled));
++  if (DetachAndroidFilePicker()) {
++    Respond(Error(kFileSelectionCanceled));
++    Release();  // Matched by the AddRef() before opening the picker.
++  }
+ }
+ 
+ void DeveloperPrivateInstallDroppedFileFunction::StartAndroidPackageImport(
+@@ -1241,16 +1266,18 @@ void DeveloperPrivateInstallDroppedFileFunction::StartAndroidPackageImport(
+     Respond(Error("The extension service is not available."));
+     return;
+   }
+-  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
+-      FROM_HERE,
+-      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
+-                         StageAndroidPackage,
+-                     std::move(file.path),
+-                     Profile::FromBrowserContext(context)->GetPath(),
+-                     registrar->unpacked_install_directory(), is_zip),
+-      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
+-                         OnAndroidPackageStaged,
+-                     this));
++  if (!GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++          FROM_HERE,
++          base::BindOnce(
++              &DeveloperPrivateInstallDroppedFileFunction::StageAndroidPackage,
++              std::move(file.path),
++              Profile::FromBrowserContext(context)->GetPath(),
++              registrar->unpacked_install_directory(), is_zip),
++          base::BindOnce(
++              &DeveloperPrivateInstallDroppedFileFunction::OnAndroidPackageStaged,
++              this))) {
++    Respond(Error("Could not schedule extension package staging."));
++  }
+ }
+ 
+ // static
+@@ -1379,19 +1406,21 @@ void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipExtracted(
+     Respond(Error("Could not unpack the selected ZIP extension."));
+     return;
+   }
+-  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
+-      FROM_HERE,
+-      base::BindOnce(
+-          [](base::FilePath directory) {
+-            std::u16string manifest_error;
+-            return file_util::LoadExtension(
+-                directory, mojom::ManifestLocation::kUnpacked,
+-                Extension::NO_FLAGS, &manifest_error);
+-          },
+-          unzip_dir),
+-      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
+-                         OnAndroidZipManifestLoaded,
+-                     this));
++  if (!GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::FilePath directory) {
++                std::u16string manifest_error;
++                return file_util::LoadExtension(
++                    directory, mojom::ManifestLocation::kUnpacked,
++                    Extension::NO_FLAGS, &manifest_error);
++              },
++              unzip_dir),
++          base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                             OnAndroidZipManifestLoaded,
++                         this))) {
++    Respond(Error("Could not schedule ZIP extension validation."));
++  }
+ }
+ 
+ void DeveloperPrivateInstallDroppedFileFunction::OnAndroidZipManifestLoaded(
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index e9e5c1c..3aa2770 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -401,10 +401,15 @@ class DeveloperPrivateInstallDroppedFileFunction
+ #if BUILDFLAG(IS_ANDROID)
+   struct AndroidPackage;
+ 
++  void OnBrowserContextShutdown() override;
++
+   // ui::SelectFileDialog::Listener:
+   void FileSelected(const ui::SelectedFileInfo& file, int index) override;
+   void FileSelectionCanceled() override;
+ 
++  // Detaches a pending picker. Returns true if the caller must release its
++  // outstanding reference to this function.
++  bool DetachAndroidFilePicker();
+   bool CanImportAndroidPackage();
+   void StartAndroidPackageImport(ui::FileInfo file);
+   static std::unique_ptr<AndroidPackage> StageAndroidPackage(
