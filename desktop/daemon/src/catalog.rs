@@ -423,16 +423,38 @@ impl PreparedUpload {
 }
 
 impl Catalog {
-    pub(crate) async fn api_reachable(&self) -> bool {
-        let Ok(url) = self.origin.join("/healthz") else {
-            return false;
-        };
+    async fn health(&self) -> Option<reqwest::Response> {
+        let url = self.origin.join("/healthz").ok()?;
         self.client
             .get(url)
             .timeout(Duration::from_secs(3))
             .send()
             .await
-            .is_ok_and(|reply| reply.status() == StatusCode::OK)
+            .ok()
+            .filter(|reply| reply.status() == StatusCode::OK)
+    }
+
+    pub(crate) async fn api_reachable(&self) -> bool {
+        self.health().await.is_some()
+    }
+
+    pub(crate) async fn check_server(&self) -> bool {
+        let Some(mut reply) = self.health().await else {
+            return false;
+        };
+        let mut body = Vec::new();
+        loop {
+            match reply.chunk().await {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= 4096 => {
+                    body.extend_from_slice(&chunk)
+                }
+                Ok(None) => {
+                    return serde_json::from_slice::<Value>(&body)
+                        .is_ok_and(|value| value["status"] == "ok")
+                }
+                _ => return false,
+            }
+        }
     }
 
     pub fn new(origin: &str, root_pem: Option<&[u8]>) -> Result<Self, SdkError> {

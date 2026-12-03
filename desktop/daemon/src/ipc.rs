@@ -5,6 +5,7 @@ use crate::{
     platform,
     profiles::{ProfilePreferences, Profiles, Proxy, Runtime},
     sdk::{Login, Sdk},
+    workspace::Desktop,
 };
 use hmac::{Hmac, Mac};
 use serde::{de::DeserializeOwned, Deserialize};
@@ -35,7 +36,7 @@ fn mac(key: &[u8], message: &str) -> Hmac256 {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid IPC frame")
 }
-async fn frame<S: AsyncRead + Unpin>(s: &mut BufReader<S>) -> io::Result<Value> {
+pub(crate) async fn frame<S: AsyncRead + Unpin>(s: &mut BufReader<S>) -> io::Result<Value> {
     let mut bytes = Vec::new();
     timeout(
         Duration::from_secs(3),
@@ -202,7 +203,7 @@ pub struct Host {
     pub catalog: Catalog,
 }
 
-fn map_error(error: SdkError) -> &'static str {
+pub(crate) fn map_error(error: SdkError) -> &'static str {
     match error {
         SdkError::Unauthorized | SdkError::RefreshTokenRevoked | SdkError::Forbidden => {
             "unauthorized"
@@ -270,21 +271,7 @@ fn cloud_runtime(cloud: ProfileRuntimeConfig) -> Result<Runtime, SdkError> {
 }
 
 impl Host {
-    async fn monitor_network(&self) {
-        let mut observed = true;
-        let mut probes = tokio::time::interval(Duration::from_secs(10));
-        probes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            probes.tick().await;
-            let reachable = self.catalog.api_reachable().await;
-            if reachable != observed {
-                self.sdk.network_changed(reachable);
-                observed = reachable;
-            }
-        }
-    }
-
-    fn current_account(&self) -> Option<Uuid> {
+    pub(crate) fn current_account(&self) -> Option<Uuid> {
         self.sdk
             .current_account()
             .and_then(|id| Uuid::parse_str(&id).ok())
@@ -306,7 +293,7 @@ impl Host {
         Ok(json!({"ok":true,"state":state,"data":result}))
     }
 
-    async fn dispatch(&self, v: Value) -> Result<Value, &'static str> {
+    pub(crate) async fn dispatch(&self, v: Value) -> Result<Value, &'static str> {
         let req: Request = serde_json::from_value(v).map_err(|_| "invalid_argument")?;
         let mut process = None;
         let catalog = &self.catalog;
@@ -569,7 +556,11 @@ impl Host {
                     return Err("invalid_argument");
                 }
                 self.profiles
-                    .allow_profile(profile_id, self.current_account(), false)
+                    .allow_profile(
+                        profile_id,
+                        self.current_account(),
+                        self.sdk.is_cloud_profile(profile_id),
+                    )
                     .map_err(|e| map_error(local_error(e)))?;
                 let vault = self.vault.clone();
                 tokio::task::spawn_blocking(move || {
@@ -684,17 +675,22 @@ impl Host {
     }
 }
 
-async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
+async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     key: [u8; 32],
-    host: Arc<Host>,
+    desktop: Arc<Desktop>,
+    stop: tokio::sync::watch::Receiver<()>,
 ) -> io::Result<()> {
     let mut s = BufReader::new(stream);
     let hello = frame(&mut s).await?;
+    if hello["mcp"] == 1 {
+        return crate::mcp::serve(s, desktop, hello["token"].as_str().unwrap_or(""), stop).await;
+    }
     let nonce = hello["nonce"].as_str().ok_or_else(invalid)?;
     if hello["hello"] != 1 || nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());
     }
+    let opened_workspace = desktop.workspace_id().await.to_string();
     let challenge = Uuid::new_v4().simple().to_string();
     let proof = hex::encode(
         mac(&key, &format!("vanta-daemon-v1:{nonce}"))
@@ -721,8 +717,18 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
     {
         return Err(platform::denied());
     }
-    let mut reply = host
-        .dispatch(envelope["request"].take())
+    let request = envelope["request"].take();
+    let management_change = matches!(
+        request["method"].as_str(),
+        Some("setServer" | "setMcpAccess")
+    );
+    let expected = match envelope.get("workspace") {
+        Some(value) => Some(value.as_str().ok_or_else(invalid)?),
+        None if management_change => None,
+        None => Some(opened_workspace.as_str()),
+    };
+    let mut reply = desktop
+        .dispatch(request, expected)
         .await
         .unwrap_or_else(|code| json!({"ok":false,"error":code}));
     reply["id"] = json!(nonce);
@@ -732,7 +738,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
 pub async fn serve(
     root: PathBuf,
     key: [u8; 32],
-    host: Arc<Host>,
+    desktop: Arc<Desktop>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> io::Result<()> {
     #[cfg(unix)]
@@ -760,8 +766,10 @@ pub async fn serve(
     let slots = Arc::new(Semaphore::new(32));
     let mut tasks = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
-    let network = host.monitor_network();
-    tokio::pin!(shutdown, network);
+    let (stop, stopped) = tokio::sync::watch::channel(());
+    let monitor = desktop.clone();
+    let network = tokio::spawn(async move { monitor.monitor_network().await });
+    tokio::pin!(shutdown);
     loop {
         let accept = async {
             #[cfg(unix)]
@@ -783,10 +791,11 @@ pub async fn serve(
         };
         tokio::select! {
             _ = &mut shutdown => break,
-            _ = &mut network => unreachable!("network monitor has no terminal state"),
             _ = tick.tick() => {
-                host.profiles.reap();
-                host.profiles.stop_inactive_cloud(host.current_account());
+                if let Ok(current) = desktop.current.try_read() {
+                    current.host.profiles.reap();
+                    current.host.profiles.stop_inactive_cloud(current.host.current_account());
+                }
             },
             Some(_) = tasks.join_next() => (),
             incoming = accept => {
@@ -796,18 +805,22 @@ pub async fn serve(
                     Err(e) => return Err(e),
                 };
                 if let Ok(permit) = slots.clone().try_acquire_owned() {
-                    let host = host.clone();
+                    let desktop = desktop.clone();
+                    let stopped = stopped.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        let _ = connection(stream, key, host).await;
+                        let _ = connection(stream, key, desktop, stopped).await;
                     });
                 }
             }
         }
     }
     drop(listener);
+    drop(stop);
+    network.abort();
+    let _ = network.await;
     while tasks.join_next().await.is_some() {}
-    host.sdk.close().await;
+    desktop.current.read().await.host.sdk.close().await;
     #[cfg(unix)]
     fs::remove_file(root.join("daemon.sock"))?;
     Ok(())

@@ -193,6 +193,12 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 自动验证　`cd desktop && pnpm exec playwright test tests/extensions.spec.ts`
   - 当前进展　前端 `.crx` 上传弹窗、Chrome Web Store 收藏弹窗、账号全局/指定环境分配与范围重配、启用与自动升级开关及授权/校验失败可见提示已完成；`tests/extensions.spec.ts`（2/2）通过。待 T-301 接线真实扩展包上传/收藏、分配下发与 `stageProfileExtension` 联调 IPC 后闭环。
 
+- [x] **T-306 桌面服务器配置与本地 MCP**
+  - 范围　按用户指定范围交付登录页和设置页的 HTTPS 服务切换、按源隔离离线数据，并向本机 AI 客户端提供可撤销的分级 MCP 工具授权。
+  - 验收标准　已有安装可恢复原服务数据。A/B 服务即使复用账号与环境 ID 也隔离书签队列和环境。MCP 通过 stdio 发现和调用工具，未授权、降权、撤销以及切换服务或账号的旧连接均受限。
+  - 自动验证　`make test-desktop-mcp`、`cd desktop && pnpm test:e2e`，以及 `python3 -B -u desktop/daemon/tests/cloud_integration.py`。方案和使用说明见 `docs/design/desktop-server-mcp.md`。
+  - 验收结果　macOS arm64 通过 Electron 实窗切换、旧安装升级、真实 stdio 启停定制 Chromium、在线书签同步及会话吊销。Windows x64 Daemon 交叉构建通过。Windows 原生 IPC 与系统凭据的设备验收见 T-301。
+
 ## Phase 4 · 桌面 Chromium Patch 队列
 
 - [/] **T-401 固定稳定内核与自建登录接线**

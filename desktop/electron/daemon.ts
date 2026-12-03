@@ -2,8 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { lstat, readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import type { Reply, Request, SyncStatusEvent } from "./contracts";
-import { decodeCloudData, decodeReply, decodeSyncEvents } from "./protocol";
+import type { DesktopSettings, McpConfig, Reply, Request, SyncStatusEvent } from "./contracts";
+import { decodeCloudData, decodeSettings, decodeMcpConfig, decodeReply, decodeSyncEvents } from "./protocol";
 
 async function endpoint(directory: string) {
   const keyPath = join(directory, "daemon.key");
@@ -23,7 +23,7 @@ async function endpoint(directory: string) {
 }
 
 type DaemonRequest = Request | { method: "pollAccount" };
-type DaemonReply = Reply & { openAccount?: boolean; syncEvents?: SyncStatusEvent[]; data?: ReturnType<typeof decodeCloudData> };
+type DaemonReply = Reply & { settings?: DesktopSettings; mcpConfig?: McpConfig; openAccount?: boolean; syncEvents?: SyncStatusEvent[]; data?: ReturnType<typeof decodeCloudData> };
 
 function replyTimeout(method: DaemonRequest["method"]): number {
   switch (method) {
@@ -39,6 +39,12 @@ export function decodeDaemonReply(raw: Record<string, unknown>, request: DaemonR
     ? request.profileId : undefined;
   const reply = decodeReply(raw, processProfile);
   if (!reply.ok) return reply;
+  if (request.method === "getDesktopSettings" || request.method === "testServer" ||
+      request.method === "setServer" || request.method === "setMcpAccess") {
+    const settings = decodeSettings(raw.settings);
+    const config = request.method === "setMcpAccess" && request.access !== null ? decodeMcpConfig(raw.mcpConfig) : undefined;
+    return { ...reply, settings, ...(config && { mcpConfig: config }) };
+  }
   if (request.method === "pollAccount") {
     return { ...reply, openAccount: raw.openAccount === true,
       syncEvents: reply.state.account === null ? [] : decodeSyncEvents(raw.syncEvents) };
@@ -52,7 +58,7 @@ export function decodeDaemonReply(raw: Record<string, unknown>, request: DaemonR
   return { ...reply, data };
 }
 
-export async function callDaemon(directory: string, request: DaemonRequest): Promise<DaemonReply> {
+export async function callDaemon(directory: string, request: DaemonRequest, workspace?: string): Promise<DaemonReply> {
   try {
     const { path, key } = await endpoint(directory);
     const nonce = randomBytes(32).toString("hex");
@@ -84,7 +90,7 @@ export async function callDaemon(directory: string, request: DaemonRequest): Pro
             if (request.method !== "state" && !msg.challenge) throw Error("daemon lacks mutual authentication");
             const clientProof = msg.challenge && createHmac("sha256", key)
               .update("vanta-client-v1:" + nonce + ":" + msg.challenge).digest("hex");
-            const envelope = JSON.stringify({ id: nonce, request, clientProof }) + "\n";
+            const envelope = JSON.stringify({ id: nonce, request, clientProof, workspace }) + "\n";
             if (Buffer.byteLength(envelope) > 65536) {
               resolve({ ok: false, error: "invalid_argument" });
               socket.destroy();

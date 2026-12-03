@@ -11,6 +11,9 @@
 !.env.example
 !.env.sample
 !.env.template
+/.mcp.json
+/desktop/.mcp.json
+*.mcp.local.json
 *.key
 *.pem
 *.p8

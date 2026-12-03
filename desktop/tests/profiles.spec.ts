@@ -13,6 +13,43 @@ test.afterAll(async () => {
   await server.close();
 });
 
+test("cloud profiles saved in the editor stay out of the signed-out environment list", async ({ page }) => {
+  await page.addInitScript(() => {
+    const owner = crypto.randomUUID();
+    localStorage.setItem("vanta.bookmarkInitChoice.v1", JSON.stringify({ [owner]: "merge" }));
+    let account: string | null = owner;
+    let profiles: Array<{ id: string; name: string; bookmarkMode: string }> = [];
+    const reply = () => ({ ok: true, state: { account, profiles, sync: null } });
+    (window as unknown as Record<string, unknown>).vanta = {
+      state: reply,
+      setProfileRuntime: reply,
+      profileStatus: (profileId: string) => ({ ...reply(), process: { profileId, status: "stopped" } }),
+      saveProfile(input: { name: string; bookmarkMode: string }) {
+        const saved = { id: crypto.randomUUID(), name: input.name, bookmarkMode: input.bookmarkMode };
+        profiles = [saved];
+        return { ...reply(), data: saved };
+      },
+      logout() {
+        account = null;
+        profiles = [];
+        return reply();
+      },
+    };
+  });
+  await page.goto(server.url);
+  await page.getByRole("button", { name: /新建环境/ }).click();
+  await page.locator("#ed-name").fill("账号专属环境");
+  await page.getByRole("button", { name: "保存并写入内核配置" }).click();
+  const cloud = page.getByText("账号专属环境", { exact: true });
+  await expect(cloud).toBeVisible();
+  await page.getByRole("button", { name: "账号与安全" }).click();
+  await page.getByRole("button", { name: "退出登录" }).click();
+  await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+  await page.getByRole("navigation").getByRole("button", { name: /^指纹环境/ }).click();
+  await expect(page.getByText("本地默认隔离环境", { exact: true })).toBeVisible();
+  await expect(cloud).toHaveCount(0);
+});
+
 test("T-303: profile CRUD, template apply, proxy/fingerprint validation & prefill", async ({ page }) => {
   const cspErrors: string[] = [];
   page.on("console", msg => {

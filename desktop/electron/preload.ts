@@ -33,32 +33,46 @@ function subscribe<T>(listeners: Set<(state: T) => void>, listener: (state: T) =
   return () => { listeners.delete(notify); };
 }
 
+// A document keeps the workspace it booted in, including during a concurrent switch.
+let workspace: string | undefined;
+function invoke(channel: string, ...args: unknown[]) {
+  return workspace ? ipcRenderer.invoke(channel, args[0], workspace) : ipcRenderer.invoke(channel, ...args);
+}
+
 const api: DesktopApi = {
-  state: () => ipcRenderer.invoke("vanta:state"),
-  login: input => ipcRenderer.invoke("vanta:login", input),
-  requestOtp: target => ipcRenderer.invoke("vanta:requestOtp", target),
-  logout: clear => ipcRenderer.invoke("vanta:logout", clear),
-  syncNow: id => id === undefined ? ipcRenderer.invoke("vanta:syncNow") : ipcRenderer.invoke("vanta:syncNow", id),
-  startProfile: id => ipcRenderer.invoke("vanta:startProfile", id),
-  stopProfile: id => ipcRenderer.invoke("vanta:stopProfile", id),
-  profileStatus: id => ipcRenderer.invoke("vanta:profileStatus", id),
-  setProfileRuntime: (profileId, input) => ipcRenderer.invoke("vanta:setProfileRuntime", { profileId, input }),
-  listProfiles: () => ipcRenderer.invoke("vanta:listProfiles"),
-  getProfile: id => ipcRenderer.invoke("vanta:getProfile", id),
-  saveProfile: input => ipcRenderer.invoke("vanta:saveProfile", input),
-  deleteProfile: id => ipcRenderer.invoke("vanta:deleteProfile", id),
-  listProfileTemplates: () => ipcRenderer.invoke("vanta:listProfileTemplates"),
-  saveProfileTemplate: input => ipcRenderer.invoke("vanta:saveProfileTemplate", input),
-  generateProfile: (platform, templateId) => ipcRenderer.invoke("vanta:generateProfile", { platform, templateId }),
-  getBookmarkTree: profileId => ipcRenderer.invoke("vanta:getBookmarkTree", profileId),
-  resolveInitialBookmarks: (choice, profileId) => ipcRenderer.invoke("vanta:resolveInitialBookmarks", { choice, profileId }),
-  listExtensionPackages: () => ipcRenderer.invoke("vanta:listExtensionPackages"),
-  listExtensions: profileId => ipcRenderer.invoke("vanta:listExtensions", profileId),
-  uploadExtension: () => ipcRenderer.invoke("vanta:uploadExtension"),
-  favoriteExtension: crxId => ipcRenderer.invoke("vanta:favoriteExtension", crxId),
-  saveExtensionAssignment: input => ipcRenderer.invoke("vanta:saveExtensionAssignment", input),
-  deleteExtensionAssignment: id => ipcRenderer.invoke("vanta:deleteExtensionAssignment", id),
-  stageProfileExtension: (profileId, assignmentId) => ipcRenderer.invoke("vanta:stageProfileExtension", { profileId, assignmentId }),
+  getDesktopSettings: async () => {
+    const reply = await invoke("vanta:getDesktopSettings");
+    if (reply.ok) workspace ??= reply.settings.workspace;
+    return reply;
+  },
+  testServer: origin => invoke("vanta:testServer", origin),
+  setServer: origin => invoke("vanta:setServer", origin),
+  setMcpAccess: selection => invoke("vanta:setMcpAccess", selection),
+  state: () => invoke("vanta:state"),
+  login: input => invoke("vanta:login", input),
+  requestOtp: target => invoke("vanta:requestOtp", target),
+  logout: clear => invoke("vanta:logout", clear),
+  syncNow: id => id === undefined ? invoke("vanta:syncNow") : invoke("vanta:syncNow", id),
+  startProfile: id => invoke("vanta:startProfile", id),
+  stopProfile: id => invoke("vanta:stopProfile", id),
+  profileStatus: id => invoke("vanta:profileStatus", id),
+  setProfileRuntime: (profileId, input) => invoke("vanta:setProfileRuntime", { profileId, input }),
+  listProfiles: () => invoke("vanta:listProfiles"),
+  getProfile: id => invoke("vanta:getProfile", id),
+  saveProfile: input => invoke("vanta:saveProfile", input),
+  deleteProfile: id => invoke("vanta:deleteProfile", id),
+  listProfileTemplates: () => invoke("vanta:listProfileTemplates"),
+  saveProfileTemplate: input => invoke("vanta:saveProfileTemplate", input),
+  generateProfile: (platform, templateId) => invoke("vanta:generateProfile", { platform, templateId }),
+  getBookmarkTree: profileId => invoke("vanta:getBookmarkTree", profileId),
+  resolveInitialBookmarks: (choice, profileId) => invoke("vanta:resolveInitialBookmarks", { choice, profileId }),
+  listExtensionPackages: () => invoke("vanta:listExtensionPackages"),
+  listExtensions: profileId => invoke("vanta:listExtensions", profileId),
+  uploadExtension: () => invoke("vanta:uploadExtension"),
+  favoriteExtension: crxId => invoke("vanta:favoriteExtension", crxId),
+  saveExtensionAssignment: input => invoke("vanta:saveExtensionAssignment", input),
+  deleteExtensionAssignment: id => invoke("vanta:deleteExtensionAssignment", id),
+  stageProfileExtension: (profileId, assignmentId) => invoke("vanta:stageProfileExtension", { profileId, assignmentId }),
   onAuthStateChanged: listener => {
     const initial = auth;
     return subscribe(authListeners, listener, notify => { if (initial && initial === auth) notify(initial); });

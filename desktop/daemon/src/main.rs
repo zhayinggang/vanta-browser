@@ -8,10 +8,10 @@ use uuid::Uuid;
 use vanta_core::SecureStorageProvider;
 use vanta_daemon::{
     credentials::Vault,
-    ipc::{serve, Host},
-    platform,
-    profiles::{Mode, Profiles, Runtime, MAX_RUNTIME},
-    sdk::Sdk,
+    ipc::serve,
+    mcp, platform,
+    profiles::{Mode, Runtime, MAX_RUNTIME},
+    workspace::{Desktop, Sources},
 };
 
 fn ipc_dir() -> io::Result<PathBuf> {
@@ -82,8 +82,11 @@ async fn run() -> io::Result<()> {
     let root = ipc_dir()?;
     let mut args = env::args().skip(1);
     let cmd = args.next();
-    let vault = Arc::new(Vault::new(&root)?);
+    if cmd.as_deref() == Some("mcp") && args.next().is_none() {
+        return mcp::stdio(&root).await;
+    }
     if matches!(cmd.as_deref(), Some("set-runtime" | "clear-runtime")) {
+        let vault = Vault::new(&Sources::load(&root)?.data_root(&root)?)?;
         let id = args
             .next()
             .and_then(|s| Uuid::parse_str(&s).ok())
@@ -120,33 +123,11 @@ async fn run() -> io::Result<()> {
         Ok("custom") | Err(env::VarError::NotPresent) => Mode::Custom,
         _ => return Err(platform::denied()),
     };
-    let sdk = Sdk::open(&root, vault.clone()).await?;
-    let catalog = vanta_daemon::catalog::Catalog::new(sdk.api_origin(), sdk.api_ca())
-        .map_err(io::Error::other)?;
-    let profiles = Arc::new(
-        Profiles::new(
-            root.join("local-profiles"),
-            browser()?,
-            mode,
-            env::current_exe()?,
-        )?
-        .with_bookmarks(sdk.bookmarks()),
-    );
+    let desktop = Arc::new(Desktop::open(root.clone(), browser()?, mode).await?);
     let mut key = [0; 32];
     getrandom::fill(&mut key).map_err(io::Error::other)?;
     platform::atomic_write(&root.join("daemon.key"), &key)?;
-    serve(
-        root,
-        key,
-        Arc::new(Host {
-            profiles,
-            vault,
-            sdk,
-            catalog,
-        }),
-        shutdown(owned),
-    )
-    .await
+    serve(root, key, desktop, shutdown(owned)).await
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::process::ExitCode {

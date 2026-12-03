@@ -1,3 +1,4 @@
+import { storageKey } from "../storage";
 import { useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { invoke, invokeData } from "../ipc";
@@ -59,7 +60,7 @@ const INITIAL_EXTENSIONS: ExtensionItem[] = [
 
 function loadExtensions(): ExtensionItem[] {
   try {
-    const raw = window.localStorage.getItem(EXTENSIONS_KEY);
+    const raw = window.localStorage.getItem(storageKey(EXTENSIONS_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed as ExtensionItem[];
@@ -72,7 +73,7 @@ function loadExtensions(): ExtensionItem[] {
 
 function saveExtensions(list: ExtensionItem[]): void {
   try {
-    window.localStorage.setItem(EXTENSIONS_KEY, JSON.stringify(list));
+    window.localStorage.setItem(storageKey(EXTENSIONS_KEY), JSON.stringify(list));
   } catch {
     // Ignore storage write failure.
   }

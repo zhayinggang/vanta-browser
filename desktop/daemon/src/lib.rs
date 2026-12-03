@@ -3,6 +3,8 @@ pub mod catalog;
 pub mod credentials;
 pub mod extensions;
 pub mod ipc;
+pub mod mcp;
 pub mod platform;
 pub mod profiles;
 pub mod sdk;
+pub mod workspace;

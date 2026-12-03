@@ -1,10 +1,14 @@
+import type { ProfileSummary } from "../ipc";
+import { DesktopConnections } from "../components/DesktopConnections";
 interface Props {
+  profiles: ProfileSummary[];
+  account: string | null;
   theme: "system" | "light" | "dark";
   onThemeChange(theme: "system" | "light" | "dark"): void;
   onNotify(message: string): void;
 }
 
-export function Settings({ theme, onThemeChange, onNotify }: Props) {
+export function Settings({ theme, onThemeChange, onNotify, profiles, account }: Props) {
   return (
     <div className="page-stack">
       <div className="page-head">
@@ -15,6 +19,8 @@ export function Settings({ theme, onThemeChange, onNotify }: Props) {
           </p>
         </div>
       </div>
+
+      {window.vanta?.getDesktopSettings && <DesktopConnections key={account} profiles={profiles} account={account} />}
 
       <div className="grid-2">
         <section className="card stack-md">

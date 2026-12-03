@@ -91,7 +91,8 @@ class PatchTests(unittest.TestCase):
             args = (ROOT / "gn" / platform / "args.gn").read_text()
             self.assertIn(f'target_os = "{target}"', args)
             if target == "android":
-                self.assertIn("enable_desktop_android_extensions = true", args)
+                self.assertIn("is_desktop_android = true", args.splitlines())
+                self.assertIn("enable_desktop_android_extensions = true", args.splitlines())
                 self.assertIn("ENABLE_EXTENSIONS_CORE", args)
 
 

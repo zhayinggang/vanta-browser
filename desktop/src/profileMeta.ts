@@ -1,3 +1,4 @@
+import { storageKey } from "./storage";
 import type { ProfilePreferences, ProfileProxy, ProfileRuntimeInput, ProfileUserAgent } from "./ipc";
 
 /** Non-sensitive profile metadata cached locally for editor prefill. Passwords are NEVER stored here. */
@@ -153,7 +154,7 @@ export const BUILTIN_TEMPLATES: ProfileTemplate[] = [
 
 export function loadProfileMetaMap(): Record<string, ProfileLocalMeta> {
   try {
-    const raw = window.localStorage.getItem(PROFILE_META_KEY);
+    const raw = window.localStorage.getItem(storageKey(PROFILE_META_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -168,7 +169,7 @@ export function loadProfileMetaMap(): Record<string, ProfileLocalMeta> {
 
 export function saveProfileMetaMap(map: Record<string, ProfileLocalMeta>): void {
   try {
-    window.localStorage.setItem(PROFILE_META_KEY, JSON.stringify(map));
+    window.localStorage.setItem(storageKey(PROFILE_META_KEY), JSON.stringify(map));
   } catch {
     // Ignore storage write error.
   }
@@ -176,7 +177,7 @@ export function saveProfileMetaMap(map: Record<string, ProfileLocalMeta>): void 
 
 export function loadCustomTemplates(): ProfileTemplate[] {
   try {
-    const raw = window.localStorage.getItem(CUSTOM_TEMPLATES_KEY);
+    const raw = window.localStorage.getItem(storageKey(CUSTOM_TEMPLATES_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed as ProfileTemplate[];
@@ -189,7 +190,7 @@ export function loadCustomTemplates(): ProfileTemplate[] {
 
 export function saveCustomTemplates(list: ProfileTemplate[]): void {
   try {
-    window.localStorage.setItem(CUSTOM_TEMPLATES_KEY, JSON.stringify(list));
+    window.localStorage.setItem(storageKey(CUSTOM_TEMPLATES_KEY), JSON.stringify(list));
   } catch {
     // Ignore storage write error.
   }

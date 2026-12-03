@@ -1,4 +1,4 @@
-.PHONY: dev-infra stop-infra check-infra dev-cert dev-server test-server test-db test-sdk bindings test-desktop test-patches test-contracts check
+.PHONY: dev-infra stop-infra check-infra dev-cert dev-server test-server test-db test-sdk bindings test-desktop test-desktop-mcp test-patches test-contracts check
 
 dev-infra:
 	docker compose -f server/docker-compose.yml up -d --wait
@@ -34,6 +34,13 @@ bindings:
 
 test-desktop:
 	cd desktop && pnpm typecheck && pnpm build && pnpm test
+
+test-desktop-mcp: test-desktop
+	cargo test --locked --manifest-path desktop/daemon/Cargo.toml
+	cargo build --locked --manifest-path desktop/daemon/Cargo.toml
+	node --test desktop/electron/tests/process.test.cjs
+	python3 -B -u desktop/daemon/tests/server_mcp.py
+	cd desktop && pnpm exec playwright test tests/server-mcp.spec.ts
 
 test-patches:
 	python3 -m unittest discover -s chromium-patches/tests -p 'test_*.py' -v

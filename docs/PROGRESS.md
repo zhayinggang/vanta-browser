@@ -761,3 +761,82 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 - 跨 SID 拒绝连接的负例需要第二 Windows 账户实跑（当前 SID 正例与 `verify_peer` 路径已由全部 IPC 实测覆盖），T-301 依约定保持 `[/]`；补测后勾选。
 - 商店版（packaged）Python 曾被疑为 Job 回收失败源，实测 `AssignProcessToJobObject` 对商店/独立 CPython 均成功，结论记录备查。
 - 下一个可领取任务：T-401 Chromium 补丁链上游编译（本轮按约定未拉取），或 T-303/T-304/T-305 的前端联调复验。
+
+## 2026-12-02 · T-406 macOS 本地试用包
+
+- 生成并保存在受 Git 忽略的本地发布目录，ZIP 内含 Electron 管理端、从当前源码重新构建的 release Daemon、已验收的定制 Chromium 159.0.8154.34 和试用说明。三项主二进制均为 arm64，Mach-O 最低部署目标均为 macOS 13.0。本轮运行验证在 macOS 27.2.1 的 Apple 芯片机器完成。
+- `make test-desktop`、`node --test desktop/electron/tests/process.test.cjs`、`cargo build --manifest-path desktop/daemon/Cargo.toml --release --locked --offline`、Chromium arm64 结构预检、`unzip -tq` 和解压后应用及内核的 `codesign --verify --deep --strict` 均通过。以隔离数据目录运行 ZIP 解出的应用，验证管理页加载、随包 Daemon 的 IPC、内置 Chromium 本地环境启停，以及应用退出后 Daemon 关闭。
+- 试用包使用临时签名与默认回环 API 地址。用于无账号本地试用。登录、云同步和私有扩展继续依赖可访问的 HTTPS 后端。`sign.py --check-credentials` 和 `verify.py --signed --arch arm64` 均因缺少有效 Developer ID Application 签名退出 1。T-406 保持 `[/]`。恢复正式分发时需配置发布证书和私钥及公证凭据，对应用与内核完成签名、公证、stapling，并复验下载后的首次启动。原生 Windows 签名验收与 T-405 长测仍沿用原计划。
+
+## 2026-12-02 · Phase 1 常驻后端与 T-501 Android 构建预检
+
+### VM1 · 后端部署
+
+- Mac 执行 `ssh -T -o BatchMode=yes "$VANTA_SERVER_SSH" 'hostname -s'` 时主机名无法解析，退出 255。待取得实际 SSH 登录目标后检查 VM 资源、工具版本和数据库迁移，再验收 systemd 自启、依赖健康及 Mac 经 CA 校验的 TLS 1.3 响应（`/healthz` 200、匿名访问 `/api/v1/profiles` 401）。本轮尚无实测 API 地址或 CA 证书可交付。
+- 本机 `make -s check-infra` 和 `cmp docs/design/database-schema.sql server/migrations/0001_init.sql` 均退出 0。Compose 配置可解析，迁移文件与设计基线一致，含 11 张表。VM1 上的实际建表结果待查。
+
+### VM2 · Android 构建
+
+- Mac 执行 `ssh -T -o BatchMode=yes "$VANTA_ANDROID_BUILDER_SSH" 'hostname -s'` 时同样因名称解析失败退出 255。待取得实际 SSH 登录目标后，先检查构建盘可用空间、内存、Swap、CPU 和 Chromium 上游连通性。尚未开始拉取或编译，构建耗时、`ChromePublic.apk` 实际路径及剩余磁盘空间均待实测。
+- 本机 `python3 -m unittest discover -s chromium-patches/tests -v` 通过 10/10，覆盖仓库测试样本上的三层 11 个补丁和 Android 参数模板。固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 上的 GN 参数与 ARM64 APK 构建待 VM2 验证。
+- `adb devices -l` 退出 0，Mac 的设备列表为空。T-501 保持 `[/]`。接续 VM2 构建后，将实产 APK 取回 Mac，连接 Android 10+ ARM64 真机，在 APK 所在目录运行 `adb -d install -r ./ChromePublic.apk`。宿主验收另从仓库根执行 `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`。
+
+## 2026-12-02 · T-306 桌面服务器配置与本地 MCP
+
+- 登录页和设置页可测试、保存 HTTPS 服务地址或选择仅本地使用。Daemon 按服务隔离凭据、SQLite 队列及浏览器目录，桌面界面按同一服务隔离缓存。旧安装沿用原数据目录，用户显式选择的地址在重启后优先于部署默认值。
+- 本机 AI 可通过 `vanta-daemon mcp` 使用三个只读工具。用户选择「可操作」后另可启停所选环境和触发书签同步。密钥绑定当前服务、登录会话和所选环境，重新授权、撤销和 Daemon 重启均使旧配置失效。方案及接入方法见 [桌面服务器与本地 MCP](design/desktop-server-mcp.md)。
+- `make test-desktop-mcp` 通过。Daemon 18 项单元和 5 项启动测试、Electron 3 项基础和 10 项进程测试、两个版本的 stdio 协议联调、1 项 Electron 实窗测试通过。验证了证书错误、并发切换、旧安装升级、复用相同账号与环境 ID 的双服务隔离、离线队列恢复、权限降级和撤销。`cd desktop && pnpm test:e2e` 通过 7/7，包括新保存的云环境在退出账号后从列表消失。
+- 将 `VANTA_BROWSER_BIN` 指向试用包内的定制 Chromium，运行 `python3 -B -u desktop/daemon/tests/server_mcp.py` 通过，真实 MCP 进程完成浏览器启停。`python3 -B -u desktop/daemon/tests/cloud_integration.py --daemon desktop/daemon/target/debug/vanta-daemon` 通过，覆盖真实 Go 后端的授权同步、WSS 吊销后断开旧连接、拒绝重新授予原账号环境，以及离线退出和账号隔离。
+- `make check`、`cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check` 和 `git diff --check` 通过。`cargo build --locked --offline --target x86_64-pc-windows-gnullvm --manifest-path desktop/daemon/Cargo.toml` 产出 PE32+ x64。T-306 标为 `[x]`。T-301 的 Windows x64 原生正例见上方验收记录，跨 SID 拒绝用例仍需第二个 Windows 账户复验。计划中尚无前置全部完成的未领取项，可续接 T-405 的 24 小时验收。
+
+## 2026-12-02 · 方案 B 后端常驻验收与 T-501 构建机复测
+
+### VM1 · Phase 1 后端
+
+- 经 SSH 核实为 Ubuntu 24.04.4 LTS、KVM x86_64。Docker 29.7.2 和 Compose v5.5.0 已安装。VM1 解析 GitHub、Go 模块源和 Docker Hub 超时，经 `rsync` 传入提交 `b773572` 的后端源码、设计契约及通过 `go mod verify` 的离线模块。Go 1.27.4 的 Linux amd64 归档在 Mac 与 VM1 分别核对官方 SHA-256，两个数据库镜像按官方摘要取得并在 VM1 复核传输校验和及架构。
+- 在 VM1 后端源码目录 执行 `CGO_ENABLED=0 go build -o /usr/local/bin/vanta-api ./cmd/api`，39 秒完成，产物为 Linux amd64 静态 ELF。`go vet ./...`、`go test ./...` 和 `docker compose config --quiet` 均退出 0。数据库密码、OTP HMAC 密钥和 JWT 签名种子由 VM1 随机生成，`server/.env` 与服务环境文件权限均为 0600。
+- `docker compose up -d --pull never --wait --wait-timeout 150` 成功。PostgreSQL 16.16 和 Redis 7.4.12 均为 `healthy`，端口只绑定回环。核对 PostgreSQL 首次启动日志、实际表名及迁移 SQL，11 张表全部匹配。`server/scripts/schema-smoke.sql` 事务校验、PostgreSQL 密码连接和 Redis `PING` 均通过。
+- `systemctl is-enabled` 与 `systemctl is-active` 实测 Docker、`vanta-deps.service`、`vanta-api.service` 均为 `enabled`、`active`。API 以专用账号运行，重启策略为 `on-failure`，两个容器均为 `unless-stopped`。检查本轮 systemd 和容器日志，未发现已配置的密钥、数据库密码或测试请求中的 Bearer 值。
+- Mac 使用 VM1 的公开 CA 严格校验证书链与局域网 IP SAN，并将最低、最高 TLS 版本均设为 1.3。实测 `GET /healthz` 返回 200 和 `{"status":"ok"}`，匿名请求及无效 Bearer 请求 `GET /api/v1/profiles` 均返回 401。联调源地址格式为 `https://<VM1局域网IP>:8443`。公开证书由部署方提供，Mac 的 Git 忽略路径为 `.local/tls/vanta-lan-ca.crt`，两端指纹一致。邮件/短信投递、代理 Vault 和扩展对象存储的外部配置待提供。
+
+### VM2 · T-501 Android 构建
+
+- 经 SSH 核实为 Ubuntu 24.04.4 LTS、KVM x86_64。
+- 首次访问 Chromium 上游在 DNS 阶段超时。收到出网恢复通知后，`getent ahostsv4 chromium.googlesource.com` 成功，但 `curl -fsSL --connect-timeout 12 --max-time 25 https://chromium.googlesource.com/` 仍在连接 TCP 443 时超时，退出 28。针对固定提交的 IPv4 HTTPS 查询同样退出 28，`timeout 18 git ls-remote --exit-code https://chromium.googlesource.com/chromium/src.git HEAD` 退出 124。两次复测都没有收到 HTTP 响应。
+- 按预检条件停止。未创建 Swap、拉取源码或开始编译，本轮没有 Android 编译耗时、APK 路径或编译后磁盘读数。Mac 复查 `adb devices -l`，设备列表为空。T-501 保持 `[/]`。接续条件为 VM2 能通过 HTTPS 访问上述 Git 源，再创建 16 GiB Swap、同步固定提交并执行 GN 和 ARM64 构建。取得实际 APK 后，在 Mac 的产物目录连接 Android 10+ ARM64 真机执行 `adb -d install -r ./ChromePublic.apk`，宿主验收执行 `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`。
+
+## 2026-12-02 · T-306 / T-406 macOS arm64 最新试用包
+
+- 从当前工作区重新执行 `make test-desktop`、`node --test desktop/electron/tests/process.test.cjs` 和 `cargo build --release --locked --offline --manifest-path desktop/daemon/Cargo.toml`。管理端构建、3 项基础测试、10 项进程测试和 release Daemon 编译通过。沿用 Electron 45.5.0 与项目已验收的定制 Chromium 159.0.8154.34。
+- 试用包保存在受 Git 忽略的本地发布目录，ZIP 大小为 369,096,227 字节，SHA-256 为 `04d2473919e2dc77f56e0066983cf93361b7ed0fba52c6e79f71ec173169252f`。同名目录内可直接打开 `Vanta.app`。三项主程序架构均为 arm64，最低系统目标均为 macOS 13.0。
+- `unzip -tq`、解压后 `codesign --verify --deep --strict`、内核结构预检通过，包内两组桌面构建文件与本次构建逐文件一致。使用独立用户目录启动解压出的应用，在实窗保存 HTTPS 服务地址，重启后恢复，再切回本地。由实窗签发的配置通过 stdio 发现 6 项工具并实际启停随包 Chromium，撤销后旧密钥被拒绝。退出后随包 Daemon 结束。
+- 此包用于本地临时签名试用。T-406 的正式 Developer ID 签名、公证及 Windows 发布验收仍由发布机接续。现有工作可续接 T-405 的 24 小时验收。
+
+## 2026-12-02 · T-501 中国大陆网络直连与离线构建预检
+
+- VM2 用 `curl --noproxy '*' --range 0-63` 直连 [Chromium 159.0.8154.34 官方源码包](https://storage.googleapis.com/chromium-browser-official/chromium-159.0.8154.34.tar.xz)，收到 HTTP 206 和 XZ 文件头。对象元数据显示 4,806,701,640 字节。[官方校验清单](https://storage.googleapis.com/chromium-browser-official/chromium-159.0.8154.34.tar.xz.hashes) 返回 200，给出的 SHA-256 为 `b64ab5494d5d92e17c2ed85cba08f2937d51077dbf6b33add313c79376817e4b`。本轮只抽取文件头，整包下载和哈希比对待实际传输时执行。
+- GitHub API 可读固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac`，但 VM2 直连官方 Git 超时，对 GitHub 镜像执行 `timeout 38 git ls-remote --exit-code https://github.com/chromium/chromium.git refs/tags/159.0.8154.34` 也退出 124。国内 Flutter 镜像按固定 CIPD 实例读取 Android SDK `platform-tools` 包时返回 206 和 ZIP 文件头。用同一镜像查询 `build-tools` 版本 `version_37.0.0` 的 CIPD `ResolveVersion` 请求返回 405，直连官方查询端点则在 TLS 握手时失败。完整 `gclient sync` 仍缺可用的 Git 和包版本查询路径。
+- T-501 保持 `[/]`。本轮停在预检，没有 APK 或编译耗时。无代理接续方案是在可直连官方上游的 Ubuntu x86_64 机器以 `target_os = ['android']` 同步固定提交并完成 `gclient runhooks`，连同 `.gclient`、完整 Git 对象、`depot_tools` 和 Android 工具链一并移入 VM2 的 所选的构建目录。如使用了外部 Git 对象缓存，须一并迁移或在源机解除引用。VM2 核验 `HEAD`，补齐系统依赖和 16 GiB Swap，再预检并应用三层补丁、执行 GN 和 `chrome_public_apk` 构建。取得 APK 后，在 Mac 上执行 `adb -d install -r ./ChromePublic.apk` 验收 Android 10+ ARM64 真机。
+
+## 2026-12-03 · T-501 从 Mac 下载并向 VM2 传输
+
+- Mac 经 `curl --noproxy '*'` 直连官方发布归档并开始分段下载。固定 Git 提交及 CIPD 版本服务直连超时，按用户确认，仅 Mac 使用现有代理取缺件。Mac 在外置盘新建独立的区分大小写映像，以 Ubuntu 24.04 `linux/amd64` 容器准备工具，`uname -m` 返回 `x86_64`。VM2 通过 SSH 接收文件。
+- 固定 DEPS 的 Android SDK `platform-tools` 从国内镜像直连下载，8,123,538 字节，校验 ZIP 内容及 `adb` 的 Linux x86_64 ELF。Clang Android 运行库整包直连连续超时，改由 Mac 补齐 6,184,780 字节。通过 `rsync --partial` 传入 VM2 的 构建下载目录，在 Mac、VM2 分别核对 SHA-256，与上游一致，依次为 `a930fd41d06505fdddc87b0dd65274447e80847c51e361e6836221f958f8cc81` 和 `32ee6479e6758449e8f333067f7835f2245d5ee01da2aa4374a1997e9dfc1467`。官方 CIPD `ResolveVersion` 对 `build-tools/37.0.0/linux` 的固定版本查询返回 200。
+- VM2 直连 Ubuntu 国内软件源返回 206。构建盘使用 ext4，已配置并通过 `/proc/meminfo` 复核了 16 GiB 持久化 Swap。项目提交 `032069a` 的三层 `chromium-patches/` 已单独传入 VM2，补丁归档在接收端校验通过。T-501 保持 `[/]`，后续以固定源码、ARM64 APK 和真机验收结果更新。
+- VM2 执行固定提交的 `build/install-build-deps.sh --android --no-prompt` 退出 0，Ubuntu 软件包由进程专用的签名镜像源提供。`python3 -B -m unittest discover -s chromium-patches/tests -v` 在 VM2 通过 10/10。Mac 对完整浅层 Git 提交执行 `python3 -B chromium-patches/scripts/apply.py "$SRC" --check`，真实上游的 11 个补丁全部通过预检。
+- Mac 下载官方源码归档 4,806,701,640 字节，分段传输约 42 分钟，完整 SHA-256 与官方清单一致。跨网段 SSH 复测传 1 MiB 用时约 39 秒。经用户确认，VM2 直连预填与 Mac 分段哈希相同的官方内容，Mac 经 SSH 发送缺块及版本索引。Linux CIPD 客户端及五个 Android SDK 包在 VM2 逐包核对 SHA-256，以 `unshare --net` 和 `cipd ensure -disable-network` 从空安装目录离线安装成功，实测 `adb version` 为 `1.0.41`，`aapt2 version` 为 `2.20-15087165`。Mac 的 `adb devices -l` 列表为空。
+- VM2 的 构建下载目录中的 `chromium-159.0.8154.34.tar.xz` 已验收。2,293 个分块中，9 块复用先前 SSH 上传内容，2,283 块来自官方存储，末块由 Mac 补传。VM2 重新读取整包所得 SHA-256 为 `b64ab5494d5d92e17c2ed85cba08f2937d51077dbf6b33add313c79376817e4b`，与 Mac 及官方清单一致。另从 Mac 传入 17,739,005 字节的真实 Git 提交及目录树对象，VM2 `git cat-file` 核对固定提交，根树为 `6dbe5f8d02fbb181399b1d5f8c4849eb3257c19b`。
+- 官方 `chromium-159.0.8154.34-testdata.tar.xz` 在两端校验通过，大小为 1,465,741,316 字节，SHA-256 为 `389cfe6bb44fb67acda05e8bb110c9d30fd912e374282301c570197445e493aa`。VM2 从主归档及补充包合计导入 1,628,473 个普通文件，并按 180 个固定 Git 提交逐个检查。首轮有 147 个仓库对象齐全，其余差异通过 Git 对象继续补齐。
+- Mac 的 Linux x86_64 暂存工作区完成固定版本 `gclient sync --nohooks`。VM2 直连官方存储取得其余 75 个 Linux/Android CIPD 工具包，逐包 SHA-256 通过。连同已验证的五个 SDK 包，共覆盖 80 个固定包。固定 DEPS 引用的 54 条 GCS 依赖对应 53 个不同对象，共 1,199,292,535 字节，Mac 与 VM2 的完整 SHA-256 均与清单一致。
+- VM2 在 depot_tools 的官方 `chromium-git-cache` 中按对象哈希匹配并导入主仓库余下全部 178,307 个 blob，随后补齐固定 ARCore 提交。完整检出后，180 个仓库的 `HEAD` 均与固定清单一致，对象缺失数为零。VM2 用原生 gclient 校验并解包 54 条 GCS 依赖，在断网命名空间将 CIPD 清单安装到最终工作区。
+- VM2 在干净工作树上运行 `python3 -B chromium-patches/scripts/sync.py "$SRC"` 成功，随后 `apply.py "$SRC" --check` 和 `apply.py "$SRC"` 对固定提交的 11 个补丁均成功。首轮 Android GN 生成暴露了扩展对 `//chrome/browser/new_tab_page` 的依赖，该目标要求 `enable_webui_ntp`。在项目 Android 模板中启用上游的 `is_desktop_android = true` 并加入回归断言后，`gn gen out/vanta-android-arm64 --fail-on-unused-args` 生成 70,792 个目标。`gn args out/vanta-android-arm64 --list --short` 确认 `target_os="android"`、`target_cpu="arm64"`、`enable_desktop_android_extensions=true` 和 `enable_webui_ntp=true`。Mac 与 VM2 的补丁单测各通过 10/10，根目录 `make test-patches` 通过。VM2 已启动 `autoninja -C out/vanta-android-arm64 -j6 chrome_public_apk`。
+- 首段以 `-j6` 编译 4,874.818 秒，Siso 完成 31,735 个步骤。Siso 正常保存增量状态后，同一输出目录以 `autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk` 续编。两段耗时均由 VM2 计时。
+- VM2 的 `-j8` 续编用时 9,100.101 秒，退出 0。两段 `autoninja` 累计 13,974.919 秒（3 小时 52 分 55 秒），从首次启动到成功退出共 3 小时 53 分 2 秒。产物为 相对于 Chromium 源码根目录的 `out/vanta-android-arm64/apks/ChromePublic.apk`，共 536,970,485 字节，SHA-256 为 `9f1d7dfcdfdf0f4992508d22326f08fd56550c5be5b50d9f599df1943cacbc80`。
+- APK 通过全包 ZIP 完整性检查和 Android SDK 的 `apksigner verify --verbose`，v2 签名有效。`aapt2 dump badging` 与二进制清单显示包名 `org.chromium.chrome`、版本 `159.0.8154.34`、最低 SDK 29（Android 10）、目标 SDK 37。APK 内原生库的 ABI 为 `arm64-v8a`。
+- Mac 再次使用 VM1 公开 CA 和局域网 IP SAN 校验 TLS 1.3 连接。`GET /healthz` 返回 200，匿名 `GET /api/v1/profiles` 返回 401。公开 CA 由部署方提供。
+- 已通过 SSH 将 APK 取回 Mac 外置盘的本次传输目录。Mac 对 `ChromePublic.apk` 执行 `shasum -a 256`，与 VM2 上述 SHA-256 一致，`unzip -tqq ChromePublic.apk` 退出 0。
+- APK 到达后复查 `adb devices -l`，Mac 的设备列表为空，T-501 保持 `[/]`。接续时连接启用 USB 调试的 Android 10+ ARM64 真机，在 APK 所在目录执行 `adb -d install -r ./ChromePublic.apk`。从仓库根目录运行 `cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest` 验收原生控制层。T-502 待 T-501 和 T-404 均验收后领取。
+
+## 2026-12-03 · 提交前复核
+
+`make test-desktop-mcp`、桌面云端联调（7/7）和 `make test-patches`（10/10）均通过。含授权密钥的本地 MCP 配置由 Git 忽略，部署与构建机明细留在本地。T-501 仍需 Android 10+ ARM64 真机安装及宿主验收。

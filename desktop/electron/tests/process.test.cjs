@@ -260,3 +260,19 @@ test("main requires the trusted top frame and keeps extension selection native a
   releaseTree();
   assert.equal((await stale).error, "unauthorized");
 });
+
+test("settings validate grants and disclose a client credential only to its issuing request", () => {
+  const { settingsRequest } = require("../../dist-electron/protocol");
+  const settings = { workspace: id, authGeneration: 1, origin: null, storageKey: "legacy", access: "read", profileIds: [id] };
+  const input = { access: "read", authGeneration: 1, profiles: [{ id, name: "Chosen" }] };
+  const grant = settingsRequest("setMcpAccess", input);
+  assert.deepEqual(grant, { method: "setMcpAccess", ...input });
+  assert.equal(settingsRequest("setMcpAccess", { ...input, token: "forged" }), undefined);
+  assert.equal(settingsRequest("setMcpAccess", { ...input, profiles: [{ id: "../private", name: "bad" }] }), undefined);
+  const mcpConfig = { mcpServers: { vanta: { command: "/app/vanta-daemon", args: ["mcp"],
+    env: { VANTA_IPC_DIR: "/data/ipc", VANTA_MCP_TOKEN: "b".repeat(64) } } } };
+  const raw = { ok: true, state, settings: { ...settings, refreshToken: "private" }, mcpConfig };
+  assert.deepEqual(decodeDaemonReply(raw, { method: "getDesktopSettings" }), { ok: true, state, settings });
+  assert.deepEqual(decodeDaemonReply(raw, grant).mcpConfig, mcpConfig);
+  assert.throws(() => decodeDaemonReply({ ...raw, settings: { ...settings, storageKey: "../other" } }, grant));
+});

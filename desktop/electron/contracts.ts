@@ -143,7 +143,31 @@ export type CloudRequest =
   | { method: "saveExtensionAssignment"; input: ExtensionAssignmentInput }
   | { method: "deleteExtensionAssignment"; assignmentId: string }
   | { method: "stageProfileExtension"; profileId: string; assignmentId: string };
-export type Request = CloudRequest
+export type McpAccess = "read" | "control";
+export interface McpSelection {
+  access: McpAccess | null;
+  profiles: Pick<ProfileSummary, "id" | "name">[];
+  authGeneration: number;
+}
+export interface DesktopSettings {
+  origin: string | null;
+  storageKey: string;
+  workspace: string;
+  authGeneration: number;
+  access: McpAccess | null;
+  profileIds: string[];
+}
+export interface McpConfig {
+  mcpServers: { vanta: { command: string; args: ["mcp"]; env: { VANTA_IPC_DIR: string; VANTA_MCP_TOKEN: string } } };
+}
+export type SettingsReply = { ok: true; state: Snapshot; settings: DesktopSettings; mcpConfig?: McpConfig } | FailedReply;
+export type SettingsRequest =
+  | { method: "getDesktopSettings" }
+  | { method: "testServer"; origin: string }
+  | { method: "setServer"; origin: string | null }
+  | ({ method: "setMcpAccess" } & McpSelection);
+
+export type Request = CloudRequest | SettingsRequest
   | { method: "state" }
   | { method: "syncNow"; profileId?: string }
   | { method: "startProfile" | "stopProfile" | "profileStatus"; profileId: string }
@@ -151,7 +175,7 @@ export type Request = CloudRequest
   | { method: "login"; input: LoginInput }
   | { method: "requestOtp"; target: string }
   | { method: "logout"; clearLocalData: boolean };
-export type Failure = "unavailable" | "unauthorized" | "invalid_argument" | "sync_failed";
+export type Failure = "unavailable" | "unauthorized" | "invalid_argument" | "sync_failed" | "connection_failed" | "stale_workspace" | "server_required";
 export interface ProfileProcess {
   profileId: string;
   status: "running" | "stopped";
@@ -164,6 +188,10 @@ export type Reply = { ok: true; state: Snapshot; process?: ProfileProcess } | Fa
 export type ProcessReply = { ok: true; state: Snapshot; process: ProfileProcess } | FailedReply;
 export type DataReply<T> = { ok: true; state: Snapshot; data: T } | FailedReply;
 export interface DesktopApi {
+  getDesktopSettings(): Promise<SettingsReply>;
+  testServer(origin: string): Promise<SettingsReply>;
+  setServer(origin: string | null): Promise<SettingsReply>;
+  setMcpAccess(selection: McpSelection): Promise<SettingsReply>;
   state(): Promise<Reply>;
   login(input: LoginInput): Promise<Reply>;
   requestOtp(target: string): Promise<Reply>;

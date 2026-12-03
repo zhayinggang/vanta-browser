@@ -42,7 +42,10 @@ declare global {
   }
 }
 
-const messages: Record<Failure, string> = {
+export const messages: Record<Failure, string> = {
+  connection_failed: "无法连接服务器，请检查地址、网络和 HTTPS 证书。",
+  stale_workspace: "服务器连接已切换，请重新载入界面。",
+  server_required: "请先配置自建服务器地址。",
   unavailable: "本地守护进程或浏览器内核未就绪，请检查配置后重试。",
   unauthorized: "认证未通过，请重新登录。",
   invalid_argument: "配置参数无效（如时区名称、代理格式或 proxy_only 缺少代理），请检查后重试。",

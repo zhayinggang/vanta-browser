@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO / "chromium-patches/tests"))
 from bookmark_bridge import Backend, HTTPS_REQUEST, SHARED, SYNC, checked, require, stop_process, wait_for
 from extensions_desktop import stop_daemon
 from profile_matrix import daemon_rpc, wait_daemon
+from server_mcp import Mcp, admin
 
 CRX = REPO / "core-sdk/crates/core-sync/tests/support/rsa-v1.crx"
 FINGERPRINT = {"schema_version": 1, "platform": "macos", "languages": ["fr-CA"]}
@@ -184,11 +185,10 @@ def start_device(stack, daemon, backend, root, kernel, log):
 
 def run(daemon, electron_client):
     with ExitStack() as stack:
-        temp_root = None if os.name == "nt" else "/tmp"
         # Exited Windows processes release file handles shortly after wait()
         # returns, so a lingering daemon lock must not fail an otherwise green run.
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="vanta-t301-", dir=temp_root, ignore_cleanup_errors=(os.name == "nt"))))
+        temp_options = {"ignore_cleanup_errors": True} if os.name == "nt" else {"dir": "/tmp"}
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vanta-t301-", **temp_options)))
         backend = CloudBackend(directory, stack)
         backend.seed(8)
         root = directory / "device"
@@ -351,6 +351,14 @@ require(process.argv[1]).callDaemon(input.root, input.request).then(reply => {
         ipc("deleteExtensionAssignment", assignmentId=override["id"])
         print("PASS verified CRX upload, favorite, scoped override, download and isolated staging", flush=True)
 
+        settings = admin(root, "getDesktopSettings")["settings"]
+        grant = admin(root, "setMcpAccess", settings["workspace"], access="control",
+                      authGeneration=settings["authGeneration"], profiles=[{"id": profile, "name": "Cloud"}])
+        mcp = Mcp(stack, grant["mcpConfig"]["mcpServers"]["vanta"])
+        require(mcp.call("sync_now", profileId=profile)["structuredContent"]["synced"],
+                "authorized MCP could not sync the cloud profile")
+        require(mcp.call("sync_status", profileId=profile)["structuredContent"]["sync"]["pending"] == 0,
+                "MCP did not return the SDK sync status")
         require(backend.exercise("status")["upgrades"] > 0, "SDK did not open WSS")
         require(backend.exercise("replay", "POST") == 401, "Go did not detect consumed refresh token replay")
         wait_for(lambda: ipc("pollAccount")["state"].get("authStatus") == "revoked",
@@ -361,7 +369,13 @@ require(process.argv[1]).callDaemon(input.root, input.request).then(reply => {
                 "revoked session left credentials in Keychain")
         ipc("getBookmarkTree", error="unauthorized")
         ipc("startProfile", profileId=profile, error="unauthorized")
-        print("PASS real replay revocation pushed over WSS without a renderer request", flush=True)
+        require(mcp.child.wait(timeout=8) == 0, "revoked account retained its MCP connection")
+        revoked = admin(root, "getDesktopSettings")["settings"]
+        require(revoked["access"] is None, "grant survived WSS revocation")
+        rejected = admin(root, "setMcpAccess", revoked["workspace"], access="read",
+                         authGeneration=revoked["authGeneration"], profiles=[{"id": profile, "name": "Cloud"}])
+        require(rejected.get("error") == "unauthorized", "signed-out user could grant another account's profile")
+        print("PASS real WSS revocation, including the authorized MCP sync session", flush=True)
 
         ipc("requestOtp", target=backend.account)
         code = backend.otp_file.read_text()

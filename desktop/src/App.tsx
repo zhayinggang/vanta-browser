@@ -1,3 +1,4 @@
+import { storageKey } from "./storage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   invoke,
@@ -60,7 +61,7 @@ const syncShortNames = {
 
 function loadLocalProfiles(): ProfileSummary[] {
   try {
-    const raw = window.localStorage.getItem(LOCAL_PROFILES_KEY);
+    const raw = window.localStorage.getItem(storageKey(LOCAL_PROFILES_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed as ProfileSummary[];
@@ -79,7 +80,7 @@ function loadLocalProfiles(): ProfileSummary[] {
     },
   ];
   try {
-    window.localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(initial));
+    window.localStorage.setItem(storageKey(LOCAL_PROFILES_KEY), JSON.stringify(initial));
   } catch {
     // Ignore storage write failure.
   }
@@ -88,7 +89,7 @@ function loadLocalProfiles(): ProfileSummary[] {
 
 function loadBookmarkChoices(): Record<string, "merge" | "overwrite"> {
   try {
-    const raw = window.localStorage.getItem(BOOKMARK_CHOICE_KEY);
+    const raw = window.localStorage.getItem(storageKey(BOOKMARK_CHOICE_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -103,7 +104,7 @@ function loadBookmarkChoices(): Record<string, "merge" | "overwrite"> {
 
 function saveBookmarkChoices(map: Record<string, "merge" | "overwrite">): void {
   try {
-    window.localStorage.setItem(BOOKMARK_CHOICE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(storageKey(BOOKMARK_CHOICE_KEY), JSON.stringify(map));
   } catch {
     // Ignore storage write failure.
   }
@@ -117,7 +118,19 @@ export function App() {
   const [processes, setProcesses] = useState<Record<string, ProfileProcess>>({});
   const [pendingIds, setPendingIds] = useState<Record<string, "starting" | "stopping">>({});
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
-  const [page, setPage] = useState<Page>("profiles");
+  const [page, setPage] = useState<Page>(() => {
+    try {
+      const view = window.sessionStorage.getItem("vanta.connectionPage");
+      if (view === "settings" || view === "account") return view;
+    } catch { /* The connection form can open again from the sidebar. */ }
+    return "profiles";
+  });
+  useEffect(() => {
+    try {
+      if (page === "settings" || page === "account") window.sessionStorage.setItem("vanta.connectionPage", page);
+      else window.sessionStorage.removeItem("vanta.connectionPage");
+    } catch { /* Navigation remains available without session storage. */ }
+  }, [page]);
   const [editing, setEditing] = useState<ProfileSummary | null>(null);
   const [editingMeta, setEditingMeta] = useState<ProfileLocalMeta | null>(null);
   const [editorSessionKey, setEditorSessionKey] = useState("new-0");
@@ -266,7 +279,7 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const snapshot = await run(api => api.state(), true);
+      const snapshot = await run(api => api.state());
       await refreshStatuses(localProfiles);
       if (snapshot?.account) {
         if (snapshot.sync?.awaitingInitialChoice || !loadBookmarkChoices()[snapshot.account]) {
@@ -353,6 +366,7 @@ export function App() {
     meta: ProfileLocalMeta
   ): Promise<boolean> {
     let savedProfile = profile;
+    let savedToCloud = false;
     if (state.account && window.vanta?.saveProfile) {
       try {
         const isExistingCloud = state.profiles.some(p => p.id === profile.id);
@@ -367,6 +381,7 @@ export function App() {
         );
         setState(nextState);
         savedProfile = data;
+        savedToCloud = true;
       } catch (e) {
         if (e instanceof SessionError) {
           setState(signedOut);
@@ -381,11 +396,15 @@ export function App() {
     if (!result) return false;
     setLocalProfiles(prev => {
       const exists = prev.some(p => p.id === savedProfile.id);
-      const next = exists
-        ? prev.map(p => (p.id === savedProfile.id ? savedProfile : p))
-        : [savedProfile, ...prev];
+      let next: ProfileSummary[];
+      if (savedToCloud) {
+        if (!exists) return prev;
+        next = prev.filter(p => p.id !== savedProfile.id);
+      } else {
+        next = exists ? prev.map(p => (p.id === savedProfile.id ? savedProfile : p)) : [savedProfile, ...prev];
+      }
       try {
-        window.localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(next));
+        window.localStorage.setItem(storageKey(LOCAL_PROFILES_KEY), JSON.stringify(next));
       } catch {
         // Ignore storage errors.
       }
@@ -414,7 +433,7 @@ export function App() {
     setLocalProfiles(prev => {
       const next = prev.filter(p => p.id !== profile.id);
       try {
-        window.localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(next));
+        window.localStorage.setItem(storageKey(LOCAL_PROFILES_KEY), JSON.stringify(next));
       } catch {
         // Ignore storage errors.
       }
@@ -828,7 +847,7 @@ export function App() {
         )}
 
         {page === "settings" && (
-          <Settings theme={theme} onThemeChange={setTheme} onNotify={notify} />
+          <Settings profiles={allProfiles} account={state.account} theme={theme} onThemeChange={setTheme} onNotify={notify} />
         )}
       </main>
 

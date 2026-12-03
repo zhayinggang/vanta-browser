@@ -16,11 +16,14 @@ make dev-server
 另开终端运行 `curl --cacert .local/tls/server.crt https://localhost:8443/healthz` 检查进程。首次初始化数据卷时 Compose 加载 `0001_init.sql`，并使用 `VANTA_PG_PASSWORD` 设置用户 `vanta` 的密码。密码从本地 `server/.env` 或进程环境读取。若继续使用已有数据卷，请配置该库的当前密码并按版本执行迁移。开发库名为 `vanta`，本地端口可用 `VANTA_PG_PORT`、`VANTA_REDIS_PORT` 覆盖。PostgreSQL 16 和 Redis 7 仅监听回环地址。`make stop-infra` 停止服务并保留数据卷。
 
 ```sh
+cargo build --locked --manifest-path desktop/daemon/Cargo.toml
 cd desktop
 pnpm dev
 ```
 
-Electron 通过 preload → 主进程 → 用户私有 IPC 访问守护进程。Phase 0 提供登录表单（密码/验证码）、环境列表、书签状态、立即同步和退出清理选项。未连接守护进程时，界面显示连接错误。Go 健康路由可用，尚未注入的业务服务返回结构化 501，受保护端点无凭据时返回 401。真实会话签发、云同步、内核接线与签名发布分别按后续任务交付。
+桌面端初次启动可以直接使用本地环境。在「账号与安全」或「设置与诊断」填写自建 HTTPS 地址，点击「测试连接」和「保存并连接」。使用私有 CA 的开发部署可在启动桌面端前通过 `VANTA_API_CA_CERT` 指定可信 PEM 根证书。Android 和 iOS 在登录前的连接界面填写服务器地址。
+
+在「设置与诊断 → AI 工具授权（MCP）」勾选环境和权限，生成并复制配置至本机 AI 客户端。保持 Vanta 运行即可通过 stdio 查询环境、启动或关闭选中的环境及同步书签。配置内含本次授权密钥，变更权限后使用新生成的配置。[服务器隔离、MCP 工具和验收方案](docs/design/desktop-server-mcp.md)
 
 ## 目录和契约
 
@@ -45,6 +48,6 @@ make bindings          # 从本机动态库生成 Kotlin 与 Swift 到 core-sdk/
 
 单项入口为 `make test-server`、`make test-sdk`、`make test-desktop`、`make test-patches`、`make test-contracts`。云端监听由 VANTA_LISTEN、VANTA_TLS_CERT、VANTA_TLS_KEY 配置，TLS 最低版本 1.3。后续适配器通过 VANTA_DATABASE_URL、VANTA_REDIS_ADDR、VANTA_OBJECT_BUCKET 获取依赖地址。
 
-本地 IPC 使用单次连接的 UTF-8 JSON 行。Daemon 在 Electron userData/ipc 私有目录持有 32 字节 daemon.key。macOS 使用同目录的 daemon.sock（0700 目录、0600 文件和套接字）。Windows 使用限定当前 SID 的管道与密钥 ACL，管道名后缀为该目录路径 SHA-256 的前 24 个十六进制字符。客户端发送 {hello:1,nonce}，daemon 返回 HMAC-SHA256(key, "vanta-daemon-v1:" + nonce) 的 hex proof，通过后才发 {id:nonce,request}。响应为 {id,ok,state} 或 {id,ok:false,error}，每帧至多 1 MiB，超时 5 秒。daemon 实现与原生对端校验归 T-301。UI 只接收显式投影的账号、环境与同步摘要。
+Electron 管理操作通过本机私有 IPC 与 Daemon 双向认证。macOS 使用用户私有目录的 Unix socket，Windows 使用限制当前 SID 的命名管道。管理请求携带工作区标识，Daemon 拒绝来自旧服务界面的请求。MCP 客户端使用单独签发的授权，仅能调用所选环境和权限对应的工具。[桌面宿主契约](docs/design/desktop-server-mcp.md#桌面宿主契约)
 
 新会话从 [任务清单](docs/DEV_PLAN.md)、[进展记录](docs/PROGRESS.md) 和 [协作协议](AGENTS.md) 开始。产品指标在相应平台里程碑按实测验收。

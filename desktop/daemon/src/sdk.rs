@@ -65,6 +65,7 @@ impl From<&SyncStatus> for SyncView {
 #[derive(Default)]
 struct Projection {
     auth: AuthStatus,
+    auth_generation: u64,
     identity: Option<Identity>,
     profiles: Vec<ProfileSummary>,
     revision: u64,
@@ -148,6 +149,7 @@ impl SyncEventListener for SdkEvents {
             return;
         }
         view.auth = auth;
+        view.auth_generation += 1;
         view.profiles.clear();
         view.statuses.clear();
         view.identity.clone_from(&identity);
@@ -169,19 +171,24 @@ impl SyncEventListener for SdkEvents {
     }
 }
 
-struct Network;
+struct Network(bool);
 impl NetworkStateProvider for Network {
     fn is_online(&self) -> bool {
-        true
+        self.0
     }
 }
 
-fn api_origin(value: &str) -> io::Result<String> {
+pub fn api_origin(value: &str) -> io::Result<String> {
+    let value = value.trim();
+    if value.len() > 2048 || value.contains('\\') || value.chars().any(char::is_whitespace) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let url = Url::parse(value).map_err(|_| io::ErrorKind::InvalidInput)?;
     if url.scheme() != "https"
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
+        || url.port() == Some(0)
         || url.query().is_some()
         || url.fragment().is_some()
         || !matches!(url.path(), "/" | "/api/v1" | "/api/v1/")
@@ -201,7 +208,7 @@ pub struct Sdk {
 }
 
 impl Sdk {
-    pub async fn open(root: &Path, vault: Arc<Vault>) -> io::Result<Self> {
+    pub async fn open(root: &Path, vault: Arc<Vault>, server: Option<&str>) -> io::Result<Self> {
         let device_path = root.join("device.id");
         let id = match std::fs::read_to_string(&device_path) {
             Ok(s) => Uuid::parse_str(&s).map_err(io::Error::other)?,
@@ -212,16 +219,9 @@ impl Sdk {
             }
             Err(e) => return Err(e),
         };
-        let origin = match std::env::var("VANTA_API_BASE_URL") {
-            Ok(origin) => origin,
-            Err(std::env::VarError::NotPresent) => match std::env::var("VANTA_API_ORIGIN") {
-                Ok(origin) => origin,
-                Err(std::env::VarError::NotPresent) => "https://localhost:8443".into(),
-                Err(_) => return Err(io::ErrorKind::InvalidInput.into()),
-            },
-            Err(_) => return Err(io::ErrorKind::InvalidInput.into()),
-        };
-        let origin = api_origin(&origin)?;
+        // The SDK needs an origin as a credential namespace even when network I/O is disabled.
+        let origin = server.unwrap_or("https://local.invalid").to_owned();
+        let network = Arc::new(Network(server.is_some()));
         let events = Arc::new(SdkEvents::default());
         let config = SdkConfig {
             api_origin: origin.clone(),
@@ -242,16 +242,10 @@ impl Sdk {
         };
         let core = match &ca {
             Some(pem) => {
-                init_with_root_certificate(
-                    config,
-                    vault,
-                    events.clone(),
-                    Arc::new(Network),
-                    pem.clone(),
-                )
-                .await
+                init_with_root_certificate(config, vault, events.clone(), network, pem.clone())
+                    .await
             }
-            None => init(config, vault, events.clone(), Arc::new(Network)).await,
+            None => init(config, vault, events.clone(), network).await,
         }
         .map_err(io::Error::other)?;
         // A read on the local projection waits for the auth actor's restore callback
@@ -320,6 +314,34 @@ impl Sdk {
             .borrow()
             .as_ref()
             .map(|identity| identity.user.clone())
+    }
+
+    pub(crate) fn auth_generation(&self) -> u64 {
+        self.events.projection.lock().unwrap().auth_generation
+    }
+
+    pub(crate) fn is_cloud_profile(&self, id: Uuid) -> bool {
+        let id = id.to_string();
+        self.events
+            .projection
+            .lock()
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|profile| profile.id == id)
+    }
+
+    pub(crate) fn identity_changes(&self) -> tokio::sync::watch::Receiver<Option<Identity>> {
+        self.events.browser.identity.subscribe()
+    }
+
+    pub(crate) async fn profile_sync_view(&self, profile: Uuid) -> Result<Value, SdkError> {
+        if self.current_account().is_none() {
+            return Ok(Value::Null);
+        }
+        let scope = self.bookmark_scope(Some(profile)).await?;
+        let status = self.core.get_sync_status(scope.to_string()).await?;
+        Ok(json!(SyncView::from(&status)))
     }
 
     fn require_identity(&self, identity: &Identity) -> Result<(), SdkError> {

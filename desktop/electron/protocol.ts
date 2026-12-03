@@ -1,7 +1,7 @@
 import type {
   BookmarkNode, CloudFingerprint, CloudProfile, ExtensionAssignment, ExtensionAssignmentInput,
   ExtensionPackage, Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary,
-  ProfileTemplate, ProfileUserAgent, Reply, Request, Snapshot, StagedExtension, SyncState, SyncStatusEvent,
+  DesktopSettings, McpConfig, SettingsRequest, ProfileTemplate, ProfileUserAgent, Reply, Request, Snapshot, StagedExtension, SyncState, SyncStatusEvent,
 } from "./contracts";
 
 function record(v: unknown): v is Record<string, unknown> {
@@ -101,7 +101,7 @@ function processInfo(v: unknown, expected: string): ProfileProcess {
 }
 export function decodeReply(v: unknown, expectedProfile?: string): Reply {
   if (record(v) && v.ok === false) {
-    const errors: Failure[] = ["unauthorized", "unavailable", "invalid_argument", "sync_failed"];
+    const errors: Failure[] = ["unauthorized", "unavailable", "invalid_argument", "sync_failed", "connection_failed", "stale_workspace", "server_required"];
     if (errors.some(e => e === v.error)) return { ok: false, error: v.error as Failure };
   }
   if (!record(v) || v.ok !== true || !record(v.state)) throw Error("invalid reply");
@@ -295,4 +295,42 @@ export function decodeSyncEvents(value: unknown): SyncStatusEvent[] {
       ...(v.revision === undefined ? {} : { revision: checked(v.revision, nonnegative) }),
     };
   })(value);
+}
+
+export function settingsRequest(method: SettingsRequest["method"], value: unknown): SettingsRequest | undefined {
+  if (method === "getDesktopSettings") return value === undefined ? { method } : undefined;
+  if (method === "setServer" && value === null) return { method, origin: null };
+  if (method === "testServer" || method === "setServer") {
+    if (typeof value === "string" && value.trim() && value.length <= 2048) return { method, origin: value.trim() };
+    return;
+  }
+  if (!fields(value, ["access", "profiles", "authGeneration"]) ||
+      !(value.access === null || value.access === "read" || value.access === "control") ||
+      !nonnegative(value.authGeneration) || !Array.isArray(value.profiles) || value.profiles.length > 128) return;
+  const profiles: { id: string; name: string }[] = [];
+  for (const item of value.profiles) {
+    if (!fields(item, ["id", "name"]) || !profileId(item.id) || !text(item.name)) return;
+    profiles.push({ id: profileId(item.id)!, name: item.name });
+  }
+  return { method, access: value.access, profiles, authGeneration: value.authGeneration };
+}
+
+export function decodeSettings(value: unknown): DesktopSettings {
+  if (!record(value) || !(value.origin === null || typeof value.origin === "string" && value.origin.startsWith("https://")) ||
+      typeof value.storageKey !== "string" || !/^(legacy|local|[a-f0-9]{64})$/.test(value.storageKey) ||
+      !profileId(value.workspace) || !nonnegative(value.authGeneration) ||
+      !(value.access === null || value.access === "read" || value.access === "control") ||
+      !Array.isArray(value.profileIds) || value.profileIds.length > 128) throw Error("invalid desktop settings");
+  return { origin: value.origin, storageKey: value.storageKey, workspace: profileId(value.workspace)!,
+    authGeneration: value.authGeneration, access: value.access, profileIds: value.profileIds.map(uuid) };
+}
+
+export function decodeMcpConfig(value: unknown): McpConfig {
+  const entry = record(value) && record(value.mcpServers) && value.mcpServers.vanta;
+  if (!record(entry) || !text(entry.command) || !Array.isArray(entry.args) || entry.args.length !== 1 ||
+      entry.args[0] !== "mcp" || !record(entry.env) || !text(entry.env.VANTA_IPC_DIR) ||
+      typeof entry.env.VANTA_MCP_TOKEN !== "string" || !/^[a-f0-9]{64}$/.test(entry.env.VANTA_MCP_TOKEN))
+    throw Error("invalid MCP configuration");
+  return { mcpServers: { vanta: { command: entry.command, args: ["mcp"],
+    env: { VANTA_IPC_DIR: entry.env.VANTA_IPC_DIR, VANTA_MCP_TOKEN: entry.env.VANTA_MCP_TOKEN } } } };
 }

@@ -1,3 +1,4 @@
+import { DesktopConnections } from "../components/DesktopConnections";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { LoginInput } from "../ipc";
@@ -59,6 +60,8 @@ export function Login({ busy, onLogin, onOtp, onNotify }: Props) {
           </button>
         </div>
       </div>
+
+      {window.vanta?.getDesktopSettings && <DesktopConnections />}
 
       {mode === "login" ? (
         <section className="card login-wrap" aria-labelledby="login-title">
