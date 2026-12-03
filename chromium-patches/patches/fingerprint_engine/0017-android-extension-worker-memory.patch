@@ -1,0 +1,410 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java
+index 1ee4c2d..45fc226 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java
+@@ -21,6 +21,8 @@ import org.chromium.chrome.browser.background_task_scheduler.ChromeBackgroundTas
+ import org.chromium.chrome.browser.base.SplitCompatApplication;
+ import org.chromium.chrome.browser.crash.ChromePureJavaExceptionReporter;
+ import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
++import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.chrome.browser.ui.extensions.ExtensionUi;
+ import org.chromium.chrome.browser.customtabs.PopupCreatorFactory;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.fonts.FontPreloader;
+@@ -106,6 +108,12 @@ public class ChromeApplicationImpl extends SplitCompatApplication.Impl {
+             GlobalDiscardableReferencePool.getReferencePool().drain();
+         }
+         CustomTabsConnection.onTrimMemory(level);
++        if (ProfileManager.isInitialized()
++                && (level >= Application.TRIM_MEMORY_UI_HIDDEN || isSevereMemorySignal(level))) {
++            ExtensionUi.onTrimMemory(
++                    ProfileManager.getLastUsedRegularProfile(),
++                    level >= Application.TRIM_MEMORY_BACKGROUND || isSevereMemorySignal(level));
++        }
+     }
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/extensions/BUILD.gn b/chrome/browser/ui/android/extensions/BUILD.gn
+index 2944d5a..cc96099 100644
+--- a/chrome/browser/ui/android/extensions/BUILD.gn
++++ b/chrome/browser/ui/android/extensions/BUILD.gn
+@@ -31,6 +31,8 @@ if (enable_extensions_core) {
+       "extension_action_popup_contents.h",
+       "extension_actions_bridge.cc",
+       "extension_actions_bridge.h",
++      "extension_bridge.cc",
++      "extension_bridge.h",
+       "extension_developer_private_bridge.cc",
+       "extension_developer_private_bridge.h",
+       "extension_install_dialog_view_android.cc",
+diff --git a/chrome/browser/ui/android/extensions/extension_bridge.cc b/chrome/browser/ui/android/extensions/extension_bridge.cc
+new file mode 100644
+index 0000000..18ab6bd
+--- /dev/null
++++ b/chrome/browser/ui/android/extensions/extension_bridge.cc
+@@ -0,0 +1,66 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/android/extensions/extension_bridge.h"
++
++#include <algorithm>
++#include <limits>
++#include <vector>
++
++#include "chrome/browser/profiles/profile.h"
++#include "content/public/browser/service_worker_memory_pressure.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_host.h"
++#include "extensions/browser/extension_host_registry.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
++#include "extensions/browser/process_manager.h"
++#include "extensions/browser/service_worker/worker_id.h"
++#include "extensions/common/extension.h"
++
++namespace extensions {
++
++void ReclaimIdleExtensionWorkers(Profile& profile, bool severe) {
++  if (!profile.IsRegularProfile() || profile.ShutdownStarted()) {
++    return;
++  }
++  auto* registry = ExtensionRegistry::Get(&profile);
++  auto* host_registry = ExtensionHostRegistry::Get(&profile);
++  auto* process_manager = ProcessManager::Get(&profile);
++  if (!registry || !host_registry || !process_manager) {
++    return;
++  }
++
++  std::vector<content::ServiceWorkerMemoryCandidate> candidates;
++  for (const auto& extension : registry->enabled_extensions()) {
++    const auto& id = extension->id();
++    auto workers = process_manager->GetServiceWorkersForExtension(id);
++    if (workers.empty() ||
++        std::ranges::any_of(host_registry->GetHostsForExtension(id),
++                            [](const ExtensionHost* host) {
++                              return host->host_contents()->GetVisibility() ==
++                                     content::Visibility::VISIBLE;
++                            })) {
++      continue;
++    }
++
++    auto* partition = util::GetStoragePartitionForExtensionId(
++        id, &profile, /*can_create=*/false);
++    if (!partition) {
++      continue;
++    }
++    for (const auto& worker : workers) {
++      candidates.push_back(
++          {partition->GetServiceWorkerContext(), worker.version_id});
++    }
++  }
++
++  constexpr size_t kHiddenUiReclaimLimit = 2;
++  content::RequestIdleServiceWorkerReclaim(
++      candidates, severe ? std::numeric_limits<size_t>::max()
++                         : kHiddenUiReclaimLimit);
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/ui/android/extensions/extension_bridge.h b/chrome/browser/ui/android/extensions/extension_bridge.h
+new file mode 100644
+index 0000000..5f63e3f
+--- /dev/null
++++ b/chrome/browser/ui/android/extensions/extension_bridge.h
+@@ -0,0 +1,16 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_ANDROID_EXTENSIONS_EXTENSION_BRIDGE_H_
++#define CHROME_BROWSER_UI_ANDROID_EXTENSIONS_EXTENSION_BRIDGE_H_
++
++class Profile;
++
++namespace extensions {
++
++void ReclaimIdleExtensionWorkers(Profile& profile, bool severe);
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_UI_ANDROID_EXTENSIONS_EXTENSION_BRIDGE_H_
+diff --git a/chrome/browser/ui/android/extensions/extension_util_bridge.cc b/chrome/browser/ui/android/extensions/extension_util_bridge.cc
+index 2dea7c1..6b6f405 100644
+--- a/chrome/browser/ui/android/extensions/extension_util_bridge.cc
++++ b/chrome/browser/ui/android/extensions/extension_util_bridge.cc
+@@ -13,6 +13,7 @@
+ #include "base/files/file_util.h"
+ #include "chrome/browser/extensions/api/omnibox/omnibox_api.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/android/extensions/extension_bridge.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/base/url_util.h"
+@@ -65,6 +66,14 @@ std::optional<std::vector<base::FilePath>> GetOrCreateEmptyFilesUnderDownloads(
+ 
+ }  // namespace extensions
+ 
++static void JNI_ExtensionUtilBridge_OnTrimMemory(JNIEnv* env,
++                                               Profile* profile,
++                                               bool severe) {
++  if (profile) {
++    extensions::ReclaimIdleExtensionWorkers(*profile, severe);
++  }
++}
++
+ // static
+ base::android::ScopedJavaLocalRef<jobject>
+ JNI_ExtensionUtilBridge_GetExtensionOmniboxIcon(
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUi.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUi.java
+index 17186e7..a6227ba 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUi.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUi.java
+@@ -40,6 +40,11 @@ public class ExtensionUi {
+         return sBackend.isEnabled(profile);
+     }
+ 
++    /** Reclaims unused extension resources in the browser's current regular Profile. */
++    public static void onTrimMemory(Profile profile, boolean severe) {
++        if (sBackend != null) sBackend.onTrimMemory(profile, severe);
++    }
++
+     /**
+      * Fetches the omnibox icon for a given extension ID.
+      *
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackend.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackend.java
+index c433f97..73ce26f 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackend.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackend.java
+@@ -36,6 +36,9 @@ public interface ExtensionUiBackend {
+      */
+     boolean isEnabled(Profile profile);
+ 
++    /** Handles Android's application memory callback after native Profile initialization. */
++    default void onTrimMemory(Profile profile, boolean severe) {}
++
+     /**
+      * Fetches the omnibox icon for a given extension ID.
+      *
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackendImpl.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackendImpl.java
+index 3b26ce1..156a109 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackendImpl.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUiBackendImpl.java
+@@ -23,6 +23,11 @@ public class ExtensionUiBackendImpl implements ExtensionUiBackend {
+         return true;
+     }
+ 
++    @Override
++    public void onTrimMemory(Profile profile, boolean severe) {
++        ExtensionUtilBridge.onTrimMemory(profile, severe);
++    }
++
+     @Override
+     public @Nullable Bitmap getExtensionOmniboxIcon(Profile profile, String extensionId) {
+         return ExtensionUtilBridge.getExtensionOmniboxIcon(profile, extensionId);
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUtilBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUtilBridge.java
+index 98c4cce..3436f9c 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUtilBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionUtilBridge.java
+@@ -164,8 +164,14 @@ public class ExtensionUtilBridge {
+                 .onOmniboxExtensionInputEntered(webContents, url, openInNewTab, openInNewWindow);
+     }
+ 
++    static void onTrimMemory(Profile profile, boolean severe) {
++        ExtensionUtilBridgeJni.get().onTrimMemory(profile, severe);
++    }
++
+     @NativeMethods
+     interface Natives {
++        void onTrimMemory(@JniType("Profile*") Profile profile, boolean severe);
++
+         @Nullable Bitmap getExtensionOmniboxIcon(
+                 @JniType("Profile*") Profile profile, @JniType("std::string") String extensionId);
+ 
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 8889ecb..080c874 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <limits>
+ #include <map>
+ #include <optional>
+@@ -22,6 +23,7 @@
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
++#include "base/no_destructor.h"
+ #include "base/observer_list.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -60,6 +62,7 @@
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/service_worker_context.h"
++#include "content/public/browser/service_worker_memory_pressure.h"
+ #include "content/public/browser/service_worker_external_request_result.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
+@@ -83,6 +86,16 @@
+ namespace content {
+ namespace {
+ 
++#if BUILDFLAG(IS_ANDROID)
++// UI-thread state for running extension workers that have finished their last
++// browser-side event. Renderer-side work uses the ordinary idle handshake.
++std::map<const ServiceWorkerVersion*, base::TimeTicks>& IdleExtensionWorkers() {
++  static base::NoDestructor<
++      std::map<const ServiceWorkerVersion*, base::TimeTicks>> workers;
++  return *workers;
++}
++#endif
++
+ // Timeout for the payment handler connection.
+ constexpr base::TimeDelta kPaymentHandlerTimeout = base::Minutes(20);
+ 
+@@ -341,6 +354,11 @@ ServiceWorkerVersion::ServiceWorkerVersion(
+ }
+ 
+ ServiceWorkerVersion::~ServiceWorkerVersion() {
++#if BUILDFLAG(IS_ANDROID)
++  if (script_url_.SchemeIs("chrome-extension")) {
++    IdleExtensionWorkers().erase(this);
++  }
++#endif
+   // TODO(falken): Investigate whether this can be removed. The destructor used
+   // to be more complicated and could result in various methods being called.
+   in_dtor_ = true;
+@@ -745,6 +763,11 @@ int ServiceWorkerVersion::StartRequestWithCustomTimeout(
+     StatusCallback error_callback,
+     const base::TimeDelta& timeout,
+     TimeoutBehavior timeout_behavior) {
++#if BUILDFLAG(IS_ANDROID)
++  if (script_url_.SchemeIs("chrome-extension")) {
++    IdleExtensionWorkers().erase(this);
++  }
++#endif
+   DCHECK(blink::EmbeddedWorkerStatus::kRunning == running_status() ||
+          blink::EmbeddedWorkerStatus::kStarting == running_status())
+       << "Can only start a request with a running or starting worker.";
+@@ -1511,6 +1534,39 @@ bool ServiceWorkerVersion::HasNoWork() const {
+   return !HasWorkInBrowser() && worker_is_idle_on_renderer_;
+ }
+ 
++void RequestIdleServiceWorkerReclaim(
++    base::span<const ServiceWorkerMemoryCandidate> candidates,
++    size_t limit) {
++#if BUILDFLAG(IS_ANDROID)
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  std::vector<std::pair<base::TimeTicks, scoped_refptr<ServiceWorkerVersion>>>
++      eligible;
++  for (const auto& candidate : candidates) {
++    auto* context =
++        static_cast<ServiceWorkerContextWrapper*>(candidate.context.get());
++    auto* version = context->GetLiveVersion(candidate.version_id);
++    if (!version) {
++      continue;
++    }
++    auto idle = IdleExtensionWorkers().find(version);
++    if (idle != IdleExtensionWorkers().end() &&
++        version->status() == ServiceWorkerVersion::ACTIVATED &&
++        version->running_status() == blink::EmbeddedWorkerStatus::kRunning &&
++        !version->embedded_worker()->devtools_attached()) {
++      eligible.emplace_back(idle->second, version);
++    }
++  }
++  std::ranges::stable_sort(eligible, std::ranges::less(),
++                           [](const auto& worker) { return worker.first; });
++  for (const auto& [_, version] :
++       base::span(eligible).first(std::min(limit, eligible.size()))) {
++    // Leave update-related forced termination alone. The renderer and browser
++    // still check for in-flight work and newly accepted external keepalives.
++    version->endpoint()->SetIdleDelay(base::Seconds(0));
++  }
++#endif
++}
++
+ const ServiceWorkerVersion::MainScriptResponse*
+ ServiceWorkerVersion::GetMainScriptResponse() {
+   return main_script_response_.get();
+@@ -1665,6 +1721,11 @@ void ServiceWorkerVersion::OnStarted(
+ }
+ 
+ void ServiceWorkerVersion::OnStopping() {
++#if BUILDFLAG(IS_ANDROID)
++  if (script_url_.SchemeIs("chrome-extension")) {
++    IdleExtensionWorkers().erase(this);
++  }
++#endif
+   TRACE_EVENT0("ServiceWorker", "ServiceWorkerVersion::OnStopping");
+   DCHECK(stop_time_.is_null());
+   RestartTick(&stop_time_);
+@@ -3397,6 +3458,12 @@ void ServiceWorkerVersion::CleanUpExternalRequest(
+ 
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
++#if BUILDFLAG(IS_ANDROID)
++  if (script_url_.SchemeIs("chrome-extension") &&
++      running_status() == blink::EmbeddedWorkerStatus::kRunning) {
++    IdleExtensionWorkers().insert_or_assign(this, tick_clock_->NowTicks());
++  }
++#endif
+   // StartExternalRequest() calls AddKeepAlive(), which cancels the renderer's
+   // idle timer. Once all browser requests finish, notify the renderer once to
+   // reschedule its idle timer for the external keepalive.
+diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
+index 0851075..7347e5f 100644
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -406,6 +406,7 @@ source_set("browser_sources") {
+     "service_worker_client_info.h",
+     "service_worker_context.h",
+     "service_worker_context_observer.h",
++    "service_worker_memory_pressure.h",
+     "service_worker_external_request_result.h",
+     "service_worker_external_request_timeout_type.h",
+     "service_worker_registration_information.cc",
+diff --git a/content/public/browser/service_worker_memory_pressure.h b/content/public/browser/service_worker_memory_pressure.h
+new file mode 100644
+index 0000000..d66a48e
+--- /dev/null
++++ b/content/public/browser/service_worker_memory_pressure.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_BROWSER_SERVICE_WORKER_MEMORY_PRESSURE_H_
++#define CONTENT_PUBLIC_BROWSER_SERVICE_WORKER_MEMORY_PRESSURE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "base/containers/span.h"
++#include "base/memory/raw_ptr.h"
++#include "content/common/content_export.h"
++
++namespace content {
++
++class ServiceWorkerContext;
++
++struct ServiceWorkerMemoryCandidate {
++  raw_ptr<ServiceWorkerContext> context;
++  int64_t version_id;
++};
++
++// On the UI thread, reduces the idle delay for up to `limit` eligible workers,
++// oldest activity first. In-flight events, external keepalives, and debugger
++// attachments retain their normal protection. Registrations remain intact.
++CONTENT_EXPORT void RequestIdleServiceWorkerReclaim(
++    base::span<const ServiceWorkerMemoryCandidate> candidates,
++    size_t limit);
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_SERVICE_WORKER_MEMORY_PRESSURE_H_

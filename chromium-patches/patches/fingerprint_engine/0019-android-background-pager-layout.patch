@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/magic_stack/android/java/src/org/chromium/chrome/browser/magic_stack/CirclePagerIndicatorDecoration.java b/chrome/browser/magic_stack/android/java/src/org/chromium/chrome/browser/magic_stack/CirclePagerIndicatorDecoration.java
+index cb4c6e9..76982bd 100644
+--- a/chrome/browser/magic_stack/android/java/src/org/chromium/chrome/browser/magic_stack/CirclePagerIndicatorDecoration.java
++++ b/chrome/browser/magic_stack/android/java/src/org/chromium/chrome/browser/magic_stack/CirclePagerIndicatorDecoration.java
+@@ -118,17 +118,12 @@ public class CirclePagerIndicatorDecoration extends RecyclerView.ItemDecoration
+         // Finds the active page which should be highlighted.
+         LinearLayoutManager layoutManager = (LinearLayoutManager) parent.getLayoutManager();
+         int activePosition = layoutManager.findFirstVisibleItemPosition();
+-        if (activePosition == RecyclerView.NO_POSITION) {
+-            assertWithMessage(parent, activePosition, itemCount);
+-            return;
+-        }
++        // The tab thumbnail can draw this view after its children have detached
++        // during an Activity pause. Keep the inactive dots until layout resumes.
++        if (activePosition < 0 || activePosition >= itemCount) return;
+ 
+         final View activeChild = layoutManager.findViewByPosition(activePosition);
+-        // It is possible that the activeChild is null, see b/363959953.
+-        if (activeChild == null) {
+-            assertWithMessage(parent, activePosition, itemCount);
+-            return;
+-        }
++        if (activeChild == null) return;
+ 
+         // The left offset of the first visible view. We always track the first visible view to get
+         // a consistent offset.
+@@ -162,19 +157,6 @@ public class CirclePagerIndicatorDecoration extends RecyclerView.ItemDecoration
+         drawHighlights(canvas, indicatorStartX, indicatorPosY, dotHighlightPosition, showDot);
+     }
+ 
+-    private void assertWithMessage(RecyclerView parent, int activePosition, int itemCount) {
+-        assumeNonNull(parent.getAdapter());
+-
+-        StringBuilder message = new StringBuilder("The activePosition of the RecyclerView is :");
+-        message.append(activePosition);
+-        message.append(", the original item count is :");
+-        message.append(itemCount);
+-        message.append(", the current item count is:");
+-        message.append(parent.getAdapter().getItemCount());
+-
+-        assert false : message.toString();
+-    }
+-
+     /** Draws the inactive indicator dots. */
+     private void drawInactiveIndicators(
+             Canvas canvas, float indicatorStartX, float indicatorPosY, int itemCount) {

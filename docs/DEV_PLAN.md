@@ -258,30 +258,33 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 自动验证　`cd mobile/android && ./gradlew assembleDebug connectedDebugAndroidTest`
   - 验收结果　Android 15 ARM64 真机仪器测试 6/6 通过。同签宿主通过受保护 Binder 交接环境和代理凭据，非同签调用被拒绝。VM2 增量 APK 覆盖安装后，真实 A→B→A 通过原生 Profile、Cookie、标签恢复和带 HTTP Basic 认证的实际代理隔离。Chrome 以 Keystore 加密启动记录。
 
-- [/] **T-502 开启 MV3 与移动安装授权**
+- [x] **T-502 开启 MV3 与移动安装授权**
   - 前置依赖　T-501、T-404
-  - 涉及文件　`chromium-patches/gn/android/args.gn`、`chromium-patches/patches/fingerprint_engine/0011-android-extension-import.patch`、`chromium-patches/patches/fingerprint_engine/0014-android-readonly-extension-picker.patch`、`chromium-patches/patches/fingerprint_engine/0015-android-extension-picker-lifetime.patch`、`mobile/android/tests/extensions.py`
+  - 涉及文件　`chromium-patches/gn/android/args.gn`、`chromium-patches/patches/fingerprint_engine/0011-android-extension-import.patch`、`chromium-patches/patches/fingerprint_engine/0014-android-readonly-extension-picker.patch`、`chromium-patches/patches/fingerprint_engine/0015-android-extension-picker-lifetime.patch`、`chromium-patches/patches/fingerprint_engine/0018-android-flush-profile-prefs-on-handoff.patch`、`chromium-patches/patches/fingerprint_engine/0020-android-private-crx-staging.patch`、`chromium-patches/patches/fingerprint_engine/0021-android-zip-import-garbage-collection.patch`、`mobile/android/tests/extensions.py`
   - 验收标准　GN 启用桌面 Android 扩展核心，挂载每环境 Registry/Prefs。CRX、商店/私库、离线 ZIP 管理及原生权限确认可用。
   - 自动验证　`python3 mobile/android/tests/extensions.py --suite install`
-  - 准备进展　VM2 增量 APK 启用 Android MV3 扩展核心并接入原生 CRX/ZIP 导入。Android 15 真机已打开扩展页和系统选择器。后续验收覆盖本地包与解压目录、原生许可、按环境 Registry/Prefs 和 Worker 存储，以及商店/私库路径。T-404 仍在进行。
+  - 验收结果　最终同签 APK 在 Android 15 ARM64 真机通过完整安装套件 10/10。私库 CRX 经当前 Profile 私有暂存、摘要与签名校验、原生权限确认完成安装。离线 ZIP 延迟授权 35 秒的启动清理回归通过。按本轮指定范围完成 Android 验收，桌面任务 T-404 保持 `[/]`，仍待原生 CRX、扩权更新和私有包端到端验收。
 
-- [ ] **T-503 适配 TabModel、Popup 与内存预算**
+- [x] **T-503 适配 TabModel、Popup 与内存预算**
   - 前置依赖　T-502
-  - 涉及文件　`mobile/android/app/src/main/cpp/extension_bridge.cc`、`mobile/android/app/src/main/java/io/vanta/browser/PopupHost.kt`、`mobile/android/tests/extensions.py`
+  - 涉及文件　`chromium-patches/patches/fingerprint_engine/0016-android-extension-tabs-and-popup.patch`、`chromium-patches/patches/fingerprint_engine/0017-android-extension-worker-memory.patch`、`chromium-patches/patches/fingerprint_engine/0019-android-background-pager-layout.patch`、`mobile/android/tests/extensions.py`。`PopupHost.kt` 与 `extension_bridge.cc` 编入 Chromium Android。
   - 验收标准　tabs/windows/API 事件关联正确 Profile。BottomSheet/独立 Tab 弹窗，onTrimMemory 回收后能恢复，常用 MV3 业务集通过。
   - 自动验证　`python3 mobile/android/tests/extensions.py --suite tabs-popup`
+  - 验收结果　Android 15 ARM64 真机 `tabs-popup` 通过 6/6，覆盖 tabs CRUD 与事件、窗口焦点、BottomSheet 生命周期、MV3 DNR、系统内存回调后 Worker 及存储恢复、按 Profile 隔离标签页和扩展动作。
 
-- [/] **T-504 移动书签栏与前后台补偿**
+- [x] **T-504 移动书签栏与前后台补偿**
   - 前置依赖　T-501、T-403、T-503
-  - 涉及文件　`mobile/android/tests/bookmarks.py`、`mobile/android/app/src/main/java/io/vanta/browser/BookmarkBar.kt`
+  - 涉及文件　`mobile/android/tests/bookmarks.py`、`mobile/android/app/src/main/java/io/vanta/browser/BookmarkBar.kt`、`mobile/android/app/src/main/java/io/vanta/browser/CoreHost.kt`、`mobile/android/app/src/main/java/io/vanta/browser/MainActivity.kt`、`mobile/android/app/src/main/java/io/vanta/browser/ChromiumProfileWindow.kt`
   - 验收标准　快捷书签条与管理面板映射两永久根。切前台补拉，Android 与桌面双向同步 ≤2 秒。
   - 自动验证　`python3 mobile/android/tests/bookmarks.py`
+  - 验收结果　Android 15 ARM64 真机与 macOS arm64 定制 Chromium 通过本机 Go API、PostgreSQL 和 Redis 联调。5,000 节点基线上，最终复测桌面→Android 为 0.898 秒，Android→桌面为 0.706 秒。双永久根、后台断开 WSS、前台自动补拉和离线仅补传一次均通过。T-403 的其余桌面平台验收仍在进行。
 
-- [ ] **T-505 Android 签名和升级验证**
+- [x] **T-505 Android 签名和升级验证**
   - 前置依赖　T-504
-  - 涉及文件　`mobile/android/app/build.gradle.kts`、`mobile/android/tests/upgrade.py`
-  - 验收标准　Linux 发布构建生成签名 APK/AAB。升级保留环境、Keystore 凭据和未提交书签。
-  - 自动验证　`cd mobile/android && ./gradlew assembleRelease bundleRelease && python3 tests/upgrade.py`
+  - 涉及文件　`mobile/android/app/build.gradle.kts`、`mobile/android/tests/upgrade.py`、`mobile/android/app/src/androidTestRelease/java/io/vanta/browser/ReleaseUpgradeAcceptance.kt`
+  - 验收标准　发布构建生成签名 ARM64 APK/AAB。Android 真机同签覆盖升级保留环境、Keystore 凭据和未提交书签，重连后提交。
+  - 自动验证　`cd mobile/android && ./gradlew assembleRelease bundleRelease`。按 `mobile/android/README.md` 将旧版、新版和同签仪器包传给 `python3 mobile/android/tests/upgrade.py`。
+  - 验收结果　本机 macOS arm64 生成并核验签名 APK/AAB。Android 15 ARM64 真机同签 `versionCode` 1→2，4/4 仪器阶段通过，2/2 环境、3/3 Keystore 加密记录和 3/3 离线书签操作保留。原会话重连后，两个空间的操作均已提交，待发队列清空。
 
 ## Phase 6 · iOS 移动端
 

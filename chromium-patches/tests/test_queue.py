@@ -67,7 +67,7 @@ class PatchTests(unittest.TestCase):
 
     def test_sync_fetches_only_the_existing_shallow_dependency(self):
         dep_remote = self.temp / "dep-remote"
-        subprocess.run(["git", "clone", "-q", str(self.src), str(dep_remote)], check=True)
+        subprocess.run(["git", "clone", "-q", self.src.as_uri(), str(dep_remote)], check=True)
         older = git(dep_remote, "rev-parse", "HEAD").decode().strip()
         author = ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
                   "-c", "commit.gpgsign=false"]

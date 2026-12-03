@@ -14,6 +14,7 @@ import uniffi.vanta_core.SdkException
 internal interface ChromiumTransport {
     fun call(method: String, parameters: Bundle): Boolean
     fun launch()
+    fun openLink(address: String) { throw SdkException.Unavailable() }
 }
 
 internal class ChromiumProfileWindow(
@@ -37,6 +38,7 @@ internal class ChromiumProfileWindow(
     }
 
     override fun launch() = transport.launch()
+    override fun openLink(address: String) = transport.openLink(address)
 
     private fun request(generation: Long) = Bundle().apply {
         putString("hostEpoch", hostEpoch)
@@ -72,6 +74,15 @@ internal class AndroidChromiumTransport(
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(component)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    override fun openLink(address: String) = checked {
+        requireTrustedProvider()
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(address))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .setPackage(browserPackage)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        app.startActivity(intent)
     }
 
     private fun requireTrustedProvider() {

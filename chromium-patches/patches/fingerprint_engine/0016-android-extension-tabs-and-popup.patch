@@ -1,0 +1,865 @@
+diff --git a/build/config/android/internal_rules.gni b/build/config/android/internal_rules.gni
+index 15b770d..5efd7d0 100644
+--- a/build/config/android/internal_rules.gni
++++ b/build/config/android/internal_rules.gni
+@@ -4113,6 +4113,7 @@ if (enable_java_templates) {
+         _abs_kt_files = get_path_info(_kt_files, "abspath")
+         _kt_allowlist = [
+           "*/AsyncTabParamsManagerImpl.kt",
++          "//chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/PopupHost.kt",
+           "//third_party/androidx/*",
+           "//chrome/browser/ui/android/bricks/internal/*",
+           "//android_webview/javatests/*",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index 44e33fe..638b58c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -4829,7 +4829,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+         } else if (id == R.id.extensions_menu_menu_id) {
+             ExtensionsToolbarCoordinator coordinator =
+                     assumeNonNull(getToolbarManager()).getExtensionsToolbarCoordinator();
+-            assumeNonNull(coordinator);
++            if (coordinator == null) {
++                return false;
++            }
+             coordinator.showExtensionsMenu();
+             RecordUserAction.record("MobileMenuExtensionsMenu");
+         } else if (id == R.id.manage_extensions_menu_id) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+index c9d5784..0eb8c12 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -62,6 +62,7 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+     private static final String HOST_PACKAGE = "io.vanta.browser";
+     private static final String PERMISSION = HOST_PACKAGE + ".permission.CHROMIUM_CONTROL";
+     private static final String SWITCH = "vanta-android-environment";
++    private static final String GENERATION_SWITCH = "vanta-android-profile-generation";
+     private static final String KEY_ALIAS = "vanta.chromium.profile-control.v1";
+     private static final String RECORD = "vanta_profile_control";
+     private static final String ACTION_SUFFIX = ".VANTA_PROFILE_CHANGED";
+@@ -191,6 +192,7 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+             // A damaged managed record must never open the ordinary Chrome profile.
+             throw new IllegalStateException("Vanta browser profile configuration is unavailable");
+         }
++        commandLine.removeSwitch(GENERATION_SWITCH);
+         if (sStartup == null) return;
+         commandLine.removeSwitch(SWITCH);
+         Selection selection = sStartup.selection();
+@@ -200,6 +202,8 @@ public final class VantaAndroidProfileControl extends ContentProvider {
+             commandLine.removeSwitch(name);
+         }
+         commandLine.appendSwitchWithValue(SWITCH, selection.scope());
++        commandLine.appendSwitchWithValue(
++                GENERATION_SWITCH, Long.toString(sStartup.generation()));
+         Proxy proxy = selection.proxy();
+         if (proxy == null) {
+             commandLine.appendSwitch("no-proxy-server");
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 4de5939..67e362b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2830,7 +2830,7 @@ public class ToolbarManager
+                                                         mActivityTabProvider.asObservable(),
+                                                         mTabCreatorManager.getTabCreator(false),
+                                                         getBrowsingModeThemeColorProvider(),
+-                                                        (ToolbarTablet) mToolbarLayout,
++                                                        mToolbarLayout,
+                                                         contextMenuPopulatorFactory,
+                                                         selectionDropdownMenuDelegate,
+                                                         mTabModelSelector,
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index f575867..5cca035 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -251,6 +251,20 @@ void TabsEventRouter::TrackTabList(TabListInterface& tab_list) {
+   // changed events? It looks like the non-Android BrowserTabStripTracker does.
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++void TabsEventRouter::UntrackTabList(TabListInterface& tab_list) {
++  if (!tab_list_observations_.IsObservingSource(&tab_list)) {
++    return;
++  }
++  tab_list_observations_.RemoveObservation(&tab_list);
++  for (auto* tab : tab_list.GetAllTabs()) {
++    if (auto* contents = tab->GetContents()) {
++      UnregisterForTabNotifications(*contents, /*expect_registered=*/false);
++    }
++  }
++}
++#endif
++
+ void TabsEventRouter::RegisterForTabNotifications(
+     content::WebContents& web_contents,
+     int tab_index) {
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.h b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+index d403f7f..3bfeff7 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+@@ -150,6 +150,9 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+ 
+   // Starts tracking the given `tab_list`.
+   void TrackTabList(TabListInterface& tab_list);
++#if BUILDFLAG(IS_ANDROID)
++  void UntrackTabList(TabListInterface& tab_list);
++#endif
+ 
+   // Registers to receive the various notifications we are interested in for a
+   // tab.
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_android.cc b/chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_android.cc
+index f370526..4d8ae02 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_android.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_android.cc
+@@ -44,8 +44,7 @@ void TabsEventRouterPlatformDelegate::OnTabModelAdded(TabModel* tab_model) {
+ }
+ 
+ void TabsEventRouterPlatformDelegate::OnTabModelRemoved(TabModel* tab_model) {
+-  // No need to do anything here. The TabsEventRouter handles untracking the
+-  // tab models when they go away.
++  router_->UntrackTabList(*tab_model);
+ }
+ 
+ }  // namespace extensions
+diff --git a/chrome/browser/extensions/api/tabs/windows_event_router.cc b/chrome/browser/extensions/api/tabs/windows_event_router.cc
+index 719c121..3fef3f2 100644
+--- a/chrome/browser/extensions/api/tabs/windows_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/windows_event_router.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/extensions/api/tabs/windows_event_router.h"
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/extensions/browser_extension_window_controller.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#endif
++
+ #include <optional>
+ #include <utility>
+ 
+@@ -182,7 +187,16 @@ WindowsEventRouter::WindowsEventRouter(Profile* profile)
+ #elif defined(TOOLKIT_VIEWS)
+   views::NativeViewFocusManager::GetInstance()->AddFocusChangeListener(this);
+ #elif BUILDFLAG(IS_ANDROID)
+-  // TODO(https://crbug.com/424857039): Add focus support.
++  auto* browsers = GlobalBrowserCollection::GetInstance();
++  observed_android_browsers_.Observe(browsers);
++  // Listeners can create the router while the Android window is already active.
++  // Seed the current ID so the first real deactivation is still reported.
++  auto* active = browsers->GetActiveBrowser();
++  if (active && profile_->IsSameOrParent(active->GetProfile())) {
++    if (auto* controller = BrowserExtensionWindowController::From(active)) {
++      focused_window_id_ = controller->GetWindowId();
++    }
++  }
+ #else
+ #error Unsupported
+ #endif
+@@ -220,6 +234,12 @@ void WindowsEventRouter::OnWindowControllerAdded(
+ 
+ void WindowsEventRouter::OnWindowControllerRemoved(
+     WindowController* window_controller) {
++#if BUILDFLAG(IS_ANDROID)
++  if (profile_->IsSameOrParent(window_controller->profile()) &&
++      focused_window_id_ == window_controller->GetWindowId()) {
++    OnActiveWindowChanged(nullptr);
++  }
++#endif
+   if (!HasEventListener(windows::OnRemoved::kEventName)) {
+     return;
+   }
+@@ -284,6 +304,23 @@ void WindowsEventRouter::OnNoKeyWindow() {
+ }
+ #endif
+ 
++#if BUILDFLAG(IS_ANDROID)
++void WindowsEventRouter::OnBrowserActivated(BrowserWindowInterface* browser) {
++  if (profile_->IsSameOrParent(browser->GetProfile())) {
++    if (auto* controller = BrowserExtensionWindowController::From(browser)) {
++      OnActiveWindowChanged(controller);
++    }
++  }
++}
++
++void WindowsEventRouter::OnBrowserDeactivated(BrowserWindowInterface* browser) {
++  if (profile_->IsSameOrParent(browser->GetProfile()) &&
++      focused_window_id_ == browser->GetSessionID().id()) {
++    OnActiveWindowChanged(nullptr);
++  }
++}
++#endif
++
+ void WindowsEventRouter::OnActiveWindowChanged(
+     WindowController* window_controller) {
+   int window_id = extension_misc::kUnknownWindowId;
+diff --git a/chrome/browser/extensions/api/tabs/windows_event_router.h b/chrome/browser/extensions/api/tabs/windows_event_router.h
+index cdda157..f7559f8 100644
+--- a/chrome/browser/extensions/api/tabs/windows_event_router.h
++++ b/chrome/browser/extensions/api/tabs/windows_event_router.h
+@@ -26,6 +26,11 @@
+ #include "ui/views/focus/native_view_focus_manager.h"  // nogncheck
+ #endif
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/mac/key_window_notifier.h"
+ #endif
+@@ -45,6 +50,8 @@ class WindowsEventRouter :
+     public KeyWindowNotifier::Observer,
+ #elif defined(TOOLKIT_VIEWS)
+     public views::NativeViewFocusChangeListener,
++#elif BUILDFLAG(IS_ANDROID)
++    public BrowserCollectionObserver,
+ #endif
+     public WindowControllerListObserver {
+  public:
+@@ -75,6 +82,11 @@ class WindowsEventRouter :
+   void OnNoKeyWindow() override;
+ #endif
+ 
++#if BUILDFLAG(IS_ANDROID)
++  void OnBrowserActivated(BrowserWindowInterface* browser) override;
++  void OnBrowserDeactivated(BrowserWindowInterface* browser) override;
++#endif
++
+   void DispatchEvent(events::HistogramValue histogram_value,
+                      const std::string& event_name,
+                      WindowController* window_controller,
+@@ -99,6 +111,9 @@ class WindowsEventRouter :
+ #if BUILDFLAG(IS_MAC)
+   base::ScopedObservation<KeyWindowNotifier, KeyWindowNotifier::Observer>
+       observed_key_window_notifier_{this};
++#elif BUILDFLAG(IS_ANDROID)
++  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
++      observed_android_browsers_{this};
+ #endif
+ };
+ 
+diff --git a/chrome/browser/extensions/extension_view_host_factory.cc b/chrome/browser/extensions/extension_view_host_factory.cc
+index 378e992..aafaf20 100644
+--- a/chrome/browser/extensions/extension_view_host_factory.cc
++++ b/chrome/browser/extensions/extension_view_host_factory.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/notimplemented.h"
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+@@ -28,6 +29,12 @@
+ #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"  // nogncheck
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/extensions/window_controller_list.h"
++#include "chrome/browser/tab_list/tab_list_interface.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions {
+@@ -147,6 +154,12 @@ class ExtensionViewHostTabDelegate : public ExtensionViewHost::Delegate {
+ class ExtensionViewHostDelegateAndroid : public ExtensionViewHost::Delegate {
+  public:
+   ExtensionViewHostDelegateAndroid() = default;
++
++  explicit ExtensionViewHostDelegateAndroid(BrowserWindowInterface& browser)
++      : owner_profile_(browser.GetProfile()->GetPath()),
++        generation_(ActiveGeneration()),
++        window_id_(browser.GetSessionID().id()),
++        tab_id_(ActiveTabId(browser)) {}
+   ExtensionViewHostDelegateAndroid(const ExtensionViewHostDelegateAndroid&) =
+       delete;
+   ExtensionViewHostDelegateAndroid& operator=(
+@@ -183,10 +196,38 @@ class ExtensionViewHostDelegateAndroid : public ExtensionViewHost::Delegate {
+   }
+ 
+   WindowController* GetExtensionWindowController() override {
+-    // TODO(cbrug.com/385987224): Implement this method for Android.
+-    NOTIMPLEMENTED();
++    if (owner_profile_.empty() || tab_id_ < 0 ||
++        generation_ != ActiveGeneration()) {
++      return nullptr;
++    }
++    for (const auto& controller : *WindowControllerList::GetInstance()) {
++      auto* browser = controller->GetBrowserWindowInterface();
++      if (controller->GetWindowId() == window_id_ && browser &&
++          !browser->IsDeleteScheduled() &&
++          controller->profile()->GetPath() == owner_profile_ &&
++          ActiveTabId(*browser) == tab_id_) {
++        return controller;
++      }
++    }
+     return nullptr;
+   }
++
++ private:
++  static int ActiveTabId(BrowserWindowInterface& browser) {
++    auto* list = TabListInterface::From(&browser);
++    auto* tab = list ? list->GetActiveTab() : nullptr;
++    return tab ? ExtensionTabUtil::GetTabId(tab->GetContents()) : -1;
++  }
++
++  static std::string ActiveGeneration() {
++    return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++        "vanta-android-profile-generation");
++  }
++
++  const base::FilePath owner_profile_;
++  const std::string generation_;
++  const int window_id_ = -1;
++  const int tab_id_ = -1;
+ };
+ 
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+@@ -266,7 +307,7 @@ std::unique_ptr<ExtensionViewHost> ExtensionViewHostFactory::CreatePopupHost(
+ #if !BUILDFLAG(IS_ANDROID)
+   auto delegate = std::make_unique<ExtensionViewHostBrowserDelegate>(browser);
+ #else
+-  auto delegate = std::make_unique<ExtensionViewHostDelegateAndroid>();
++  auto delegate = std::make_unique<ExtensionViewHostDelegateAndroid>(*browser);
+ #endif
+ 
+   return CreateExtensionViewHost(extension, url, browser->GetProfile(),
+diff --git a/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc b/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
+index d26cb84..215436d 100644
+--- a/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
++++ b/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/android/extensions/extension_action_popup_contents.h"
+ 
+ #include "base/android/jni_string.h"
++#include "base/unguessable_token.h"
+ #include "chrome/browser/devtools/devtools_toggle_action.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/extensions/extension_view_host.h"
+@@ -17,6 +18,8 @@
+ #include "extensions/browser/extension_action.h"
+ #include "extensions/browser/extension_action_manager.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/common/constants.h"
++#include "extensions/common/extension.h"
+ #include "third_party/jni_zero/jni_zero.h"
+ 
+ // Must come after all headers that specialize FromJniType() / ToJniType().
+@@ -37,6 +40,17 @@ namespace {
+ constexpr gfx::Size kMinSize = {25, 25};
+ constexpr gfx::Size kMaxSize = {800, 600};
+ 
++bool CanShowPopup(ExtensionViewHost& host) {
++  const Extension* extension = host.extension();
++  if (!extension || !host.GetExtensionWindowController() ||
++      !host.initial_url().SchemeIs(kExtensionScheme) ||
++      host.initial_url().host() != extension->id()) {
++    return false;
++  }
++  auto* registry = ExtensionRegistry::Get(host.browser_context());
++  return registry && registry->enabled_extensions().Contains(extension->id());
++}
++
+ }  // namespace
+ 
+ // static
+@@ -52,7 +66,8 @@ ScopedJavaLocalRef<jobject> ExtensionActionPopupContents::Create(
+   ExtensionActionPopupContents* self = contents.get();
+   ScopedJavaLocalRef<jobject> java_object =
+       Java_ExtensionActionPopupContents_Constructor(
+-          AttachCurrentThread(), std::move(contents), web_contents);
++          AttachCurrentThread(), std::move(contents), web_contents,
++          base::UnguessableToken::Create().ToString());
+   self->java_object_.Reset(java_object);
+   self->AttachToHost();
+   return java_object;
+@@ -135,6 +150,11 @@ bool ExtensionActionPopupContents::HandleKeyboardEvent(
+ }
+ 
+ void ExtensionActionPopupContents::OnLoaded() {
++  if (!CanShowPopup(*host_)) {
++    Java_ExtensionActionPopupContents_onClose(AttachCurrentThread(),
++                                              java_object_);
++    return;
++  }
+   if (shown_callback_) {
+     std::move(shown_callback_).Run(host_.get());
+   }
+@@ -148,6 +168,11 @@ void ExtensionActionPopupContents::OnLoaded() {
+ }
+ 
+ void ExtensionActionPopupContents::LoadInitialPage() {
++  if (!CanShowPopup(*host_)) {
++    Java_ExtensionActionPopupContents_onClose(AttachCurrentThread(),
++                                              java_object_);
++    return;
++  }
+   host_->CreateRendererSoon();
+ }
+ 
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionPopupContents.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionPopupContents.java
+index 980475e..4905d27 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionPopupContents.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionPopupContents.java
+@@ -14,6 +14,7 @@ import org.jni_zero.JniTypeToken;
+ import org.jni_zero.JniUniquePtr;
+ import org.jni_zero.NativeMethods;
+ 
++import org.chromium.base.ThreadUtils;
+ import org.chromium.base.lifetime.Destroyable;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+@@ -40,6 +41,7 @@ public class ExtensionActionPopupContents implements Destroyable {
+ 
+     /** The WebContents hosting the extension popup's UI. */
+     private final WebContents mWebContents;
++    private final String mRequestId;
+ 
+     /** Delegate to handle UI events related to the popup, such as resizing. */
+     @Nullable private Delegate mDelegate;
+@@ -47,9 +49,11 @@ public class ExtensionActionPopupContents implements Destroyable {
+     @CalledByNative
+     private ExtensionActionPopupContents(
+             JniUniquePtr<NativeExtensionActionPopupContents> nativeExtensionActionPopupContents,
+-            @JniType("content::WebContents*") WebContents webContents) {
++            @JniType("content::WebContents*") WebContents webContents,
++            @JniType("std::string") String requestId) {
+         mNative = nativeExtensionActionPopupContents;
+         mWebContents = webContents;
++        mRequestId = requestId;
+     }
+ 
+     /**
+@@ -63,6 +67,11 @@ public class ExtensionActionPopupContents implements Destroyable {
+         mNative.destroy();
+     }
+ 
++    /** Identifies this popup across asynchronous toolbar layout callbacks. */
++    public String getRequestId() {
++        return mRequestId;
++    }
++
+     /** Returns the {@link WebContents} that hosts the extension popup's UI. */
+     public WebContents getWebContents() {
+         return mWebContents;
+@@ -103,9 +112,11 @@ public class ExtensionActionPopupContents implements Destroyable {
+ 
+     @CalledByNative
+     private void onClose() {
+-        if (mDelegate != null) {
+-            mDelegate.onClose();
+-        }
++        // The delegate destroys the native host. Finish its JNI call first.
++        ThreadUtils.postOnUiThread(
++                () -> {
++                    if (mDelegate != null) mDelegate.onClose();
++                });
+     }
+ 
+     @CalledByNative
+diff --git a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+index 9e1f21d..979d408 100644
+--- a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+@@ -82,6 +82,12 @@ found in the LICENSE file.
+             app:menuMaxWidth="@dimen/tab_switcher_menu_width"
+             app:menuVerticalOverlapAnchor="false"/>
+ 
++        <ViewStub
++            android:id="@+id/extensions_toolbar_container_stub"
++            android:inflatedId="@+id/extensions_toolbar_container"
++            android:layout_width="wrap_content"
++            android:layout_height="match_parent"/>
++
+         <include layout="@layout/menu_button"/>
+ 
+     </LinearLayout>
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+index 259b465..7e73ae0 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+@@ -15,6 +15,7 @@
+     "//chrome/browser/ui/android/toolbar:*",
+   ]
+   resources_package = "org.chromium.chrome.browser.toolbar.extensions"
++  proguard_configs = [ "popup_proguard.flags" ]
+   sources = [
+     "ExtensionAccessControlButtonCoordinator.java",
+     "ExtensionAccessControlButtonMediator.java",
+@@ -41,6 +42,7 @@
+     "ExtensionsToolbarCoordinatorImpl.java",
+     "ExtensionsToolbarDragTouchHandler.java",
+     "ExtensionsToolbarProperties.java",
++    "PopupHost.kt",
+     "SitePermissionsPageProperties.java",
+     "SitePermissionsPageViewBinder.java",
+   ]
+@@ -81,6 +83,7 @@
+     "//components/url_formatter/android:url_formatter_java",
+     "//components/user_prefs/android:java",
+     "//content/public/android:content_java",
++    "//third_party/android_deps:kotlin_stdlib_java",
+     "//third_party/android_deps:material_design_java",
+     "//third_party/androidx:androidx_annotation_annotation_java",
+     "//third_party/androidx:androidx_appcompat_appcompat_java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index da03f2a..ae09437 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -697,32 +697,34 @@ class ExtensionActionListMediator implements Destroyable {
+ 
+         mActionState = new ActionState.PopupPending(actionId, popupContents, inspectWithDevTools);
+ 
+-        requestActionVisibility(actionId, () -> showPopupOnAnchor());
++        String requestId = popupContents.getRequestId();
++        if (inspectWithDevTools) {
++            requestActionVisibility(actionId, () -> showPopup(requestId));
++        } else {
++            showPopup(requestId);
++        }
+     }
+ 
+-    private void showPopupOnAnchor() {
+-        if (!(mActionState instanceof ActionState.PopupPending)) {
++    private void showPopup(String requestId) {
++        if (!(mActionState instanceof ActionState.PopupPending state)
++                || !requestId.equals(state.getContents().getRequestId())) {
+             return;
+         }
+ 
+-        ActionState.PopupPending state = (ActionState.PopupPending) mActionState;
+         String actionId = state.getActionId();
+         ExtensionActionPopupContents contents = state.getContents();
+         boolean inspectWithDevTools = state.isInspectWithDevTools();
+ 
+         ListMenuButton buttonView =
+                 (ListMenuButton) mRecyclerViewDelegate.getButtonViewForId(actionId);
+-        if (buttonView == null) {
+-            contents.destroy();
+-            mActionState = new ActionState.Idle();
+-            undoPopout();
++        if (inspectWithDevTools && buttonView == null) {
++            closePopup();
+             return;
+         }
+ 
+         Activity activity = mWindowAndroid.getActivity().get();
+-        if (activity == null) {
+-            contents.destroy();
+-            mActionState = new ActionState.Idle();
++        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
++            closePopup();
+             return;
+         }
+ 
+@@ -730,7 +732,9 @@ class ExtensionActionListMediator implements Destroyable {
+         // the "pressed" look while loading the action popup too. For context menu {@link
+         // ListMenuButton} already handles this, but not for popup where we show the window
+         // ourselves.
+-        buttonView.setIsPressed(true);
++        if (buttonView != null) {
++            buttonView.setIsPressed(true);
++        }
+ 
+         ExtensionActionPopup popup =
+                 new ExtensionActionPopup(
+@@ -743,16 +747,16 @@ class ExtensionActionListMediator implements Destroyable {
+                         mSelectionDropdownMenuDelegate,
+                         mTabModelSelector,
+                         inspectWithDevTools);
+-        popup.loadInitialPage();
+         popup.addOnDismissListener(this::closePopup);
+         mActionState = new ActionState.PopupActive(popup, actionId);
++        popup.loadInitialPage();
+     }
+ 
+     private void closePopup() {
+         if (mActionState instanceof ActionState.PopupPending pendingState) {
+             // Handle cancellation of a pending popup.
+-            pendingState.getContents().destroy();
+             mActionState = new ActionState.Idle();
++            pendingState.getContents().destroy();
+             undoPopout();
+             return;
+         }
+@@ -886,6 +890,12 @@ class ExtensionActionListMediator implements Destroyable {
+ 
+         @Override
+         public void onActionRemoved(String actionId) {
++            if ((mActionState instanceof ActionState.PopupPending pending
++                            && actionId.equals(pending.getActionId()))
++                    || (mActionState instanceof ActionState.PopupActive active
++                            && actionId.equals(active.getActionId()))) {
++                closePopup();
++            }
+             reconcileActionItems();
+         }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+index 157f6a2..8b4e220 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -44,13 +44,11 @@ import org.chromium.ui.widget.ViewRectProvider;
+ /**
+  * Manages the display of an extension action's popup UI.
+  *
+- * <p>This class is responsible for creating and managing an {@link AnchoredPopupWindow} that hosts
+- * a {@link ThinWebView} rendering the extension's popup HTML. It owns {@link
++ * <p>Hosts the extension's {@link ThinWebView} in a bottom sheet, or in an anchored window while
++ * being inspected with DevTools. Owns the {@link
+  * ExtensionActionPopupContents} which handles the native interactions and WebContents for the
+  * popup.
+  *
+- * <p>The popup's size is determined by the popup content, constrained by hard-coded limits, and
+- * managed by the nested {@link ContentsFrame}.
+  */
+ @NullMarked
+ class ExtensionActionPopup implements Destroyable {
+@@ -67,8 +65,10 @@ class ExtensionActionPopup implements Destroyable {
+     /** The ThinWebView component that renders the extension's HTML content. */
+     private final ThinWebView mThinWebView;
+ 
+-    /** The PopupWindow that is displayed on the screen, anchored to a view. */
+-    private final AnchoredPopupWindow mPopupWindow;
++    private final @Nullable AnchoredPopupWindow mInspectorWindow;
++    private final @Nullable PopupHost mPopupHost;
++    private @Nullable OnDismissListener mOnDismissListener;
++    private boolean mDestroyed;
+ 
+     /** The window of the popup. */
+     private final ActivityWindowAndroid mPopupWindowAndroid;
+@@ -97,7 +97,7 @@ class ExtensionActionPopup implements Destroyable {
+     public ExtensionActionPopup(
+             Activity activity,
+             WindowAndroid windowAndroid,
+-            View anchorView,
++            @Nullable View anchorView,
+             String actionId,
+             ExtensionActionPopupContents contents,
+             @Nullable ContextMenuPopulatorFactory contextMenuPopulatorFactory,
+@@ -150,43 +150,38 @@ class ExtensionActionPopup implements Destroyable {
+                         .setSelectionDropdownMenuDelegate(selectionDropdownMenuDelegate)
+                         .build());
+ 
+-        Resources resources = mActivity.getResources();
+-        mPopupWindow =
+-                new AnchoredPopupWindow.Builder(
+-                                activity,
+-                                activity.getWindow().getDecorView(),
+-                                new ColorDrawable(Color.WHITE),
+-                                () -> mThinWebView.getView(),
+-                                new ViewRectProvider(anchorView))
+-                        .setHorizontalOverlapAnchor(true)
+-                        // The popup should close on focus loss only if it's not being inspected.
+-                        // Otherwise, opening the devtools window would automatically close the
+-                        // popup.
+-                        .setOutsideTouchable(!inspectWithDevTools)
+-                        .setDismissOnScreenSizeChange(!inspectWithDevTools)
+-                        .setAllowNonTouchableSize(true)
+-                        .setElevation(
+-                                resources.getDimensionPixelSize(
+-                                        R.dimen.extension_action_popup_elevation))
+-                        // Set the content size to the minimum initially.
+-                        .setDesiredContentSize(
+-                                resources.getDimensionPixelSize(
+-                                        R.dimen.extension_action_popup_min_width),
+-                                resources.getDimensionPixelSize(
+-                                        R.dimen.extension_action_popup_min_height))
+-                        .setFocusable(!inspectWithDevTools)
+-                        .build();
++        if (inspectWithDevTools) {
++            Resources resources = mActivity.getResources();
++            mInspectorWindow =
++                    new AnchoredPopupWindow.Builder(
++                                    activity,
++                                    activity.getWindow().getDecorView(),
++                                    new ColorDrawable(Color.WHITE),
++                                    () -> mThinWebView.getView(),
++                                    new ViewRectProvider(NullUtil.assumeNonNull(anchorView)))
++                            .setHorizontalOverlapAnchor(true)
++                            .setOutsideTouchable(false)
++                            .setDismissOnScreenSizeChange(false)
++                            .setAllowNonTouchableSize(true)
++                            .setElevation(
++                                    resources.getDimensionPixelSize(
++                                            R.dimen.extension_action_popup_elevation))
++                            .setDesiredContentSize(
++                                    resources.getDimensionPixelSize(
++                                            R.dimen.extension_action_popup_min_width),
++                                    resources.getDimensionPixelSize(
++                                            R.dimen.extension_action_popup_min_height))
++                            .setFocusable(false)
++                            .build();
++            mInspectorWindow.addOnDismissListener(this::notifyDismissed);
++            mPopupHost = null;
++        } else {
++            mInspectorWindow = null;
++            mPopupHost = new PopupHost(activity, mThinWebView.getView(), this::notifyDismissed);
++        }
+ 
+         mTabModelSelector = tabModelSelector;
+-        mCurrentTabObserver =
+-                tab -> {
+-                    if (mPopupWindow.isShowing()) {
+-                        // Due to inherent differences between platforms on focus handling, we
+-                        // explicitly observe tab changes and dismiss, matching Desktop's
+-                        // OnTabStripModelChanged behavior.
+-                        mPopupWindow.dismiss();
+-                    }
+-                };
++        mCurrentTabObserver = tab -> notifyDismissed();
+         mTabModelSelector.getCurrentTabSupplier().addSyncObserver(mCurrentTabObserver);
+ 
+         contents.setDelegate(new ContentsDelegate());
+@@ -195,8 +190,13 @@ class ExtensionActionPopup implements Destroyable {
+     /** Cleans up resources used by this popup. */
+     @Override
+     public void destroy() {
++        if (mDestroyed) return;
++        mDestroyed = true;
++        mOnDismissListener = null;
++        mContents.setDelegate(null);
+         mTabModelSelector.getCurrentTabSupplier().removeObserver(mCurrentTabObserver);
+-        mPopupWindow.dismiss();
++        if (mPopupHost != null) mPopupHost.destroy();
++        if (mInspectorWindow != null) mInspectorWindow.dismiss();
+         mThinWebView.destroy();
+         mPopupWindowAndroid.destroy();
+         mContents.destroy();
+@@ -214,20 +214,32 @@ class ExtensionActionPopup implements Destroyable {
+ 
+     /** Adds a listener that will be notified when the popup window is dismissed. */
+     public void addOnDismissListener(OnDismissListener listener) {
+-        mPopupWindow.addOnDismissListener(listener);
++        mOnDismissListener = listener;
++    }
++
++    private void notifyDismissed() {
++        OnDismissListener listener = mOnDismissListener;
++        mOnDismissListener = null;
++        if (listener != null) listener.onDismiss();
+     }
+ 
+     private class ContentsDelegate implements ExtensionActionPopupContents.Delegate {
+         @Override
+         public void resizeDueToAutoResize(int width, int height) {
+-            if (Build.VERSION.SDK_INT >= 34) {
++            if (mPopupHost != null) {
++                mPopupHost.setContentHeight(ViewUtils.dpToPx(mActivity, height));
++                return;
++            }
++
++            if (Build.VERSION.SDK_INT >= 34
++                    && mContentView.getRootView().getLayoutParams()
++                            instanceof WindowManager.LayoutParams params) {
+                 // Disable transition animations for the popup window. On Android, {@link
+                 // onLoaded()} is called first, and then {@link resizeDueToAutoResize()} is called.
+                 // A transition would result in a sliding animation from the original bounds to the
+                 // updated bounds.
+                 // TODO(crbug.com/478100096): Figure out what to do for lower API levels.
+-                ((WindowManager.LayoutParams) mContentView.getRootView().getLayoutParams())
+-                        .setCanPlayMoveAnimation(false);
++                params.setCanPlayMoveAnimation(false);
+             }
+ 
+             int targetWidthPx = ViewUtils.dpToPx(mActivity, width);
+@@ -244,7 +256,9 @@ class ExtensionActionPopup implements Destroyable {
+                 targetHeightPx = Math.min(targetHeightPx, maxAvailableHeightPx);
+             }
+ 
+-            mPopupWindow.setDesiredContentSize(targetWidthPx, targetHeightPx);
++            if (mInspectorWindow != null) {
++                mInspectorWindow.setDesiredContentSize(targetWidthPx, targetHeightPx);
++            }
+         }
+ 
+         @Override
+@@ -254,13 +268,18 @@ class ExtensionActionPopup implements Destroyable {
+ 
+         @Override
+         public void onLoaded() {
+-            mPopupWindow.show();
++            if (mActivity.isFinishing() || mActivity.isDestroyed()) {
++                notifyDismissed();
++                return;
++            }
++            if (mPopupHost != null) mPopupHost.show();
++            if (mInspectorWindow != null) mInspectorWindow.show();
+             mContentView.requestFocus();
+         }
+ 
+         @Override
+         public void onClose() {
+-            mPopupWindow.dismiss();
++            notifyDismissed();
+         }
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/PopupHost.kt b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/PopupHost.kt
+new file mode 100644
+index 0000000..01648ad
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/PopupHost.kt
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar.extensions
++
++import android.app.Activity
++import android.view.View
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.widget.FrameLayout
++import com.google.android.material.bottomsheet.BottomSheetBehavior
++import com.google.android.material.bottomsheet.BottomSheetDialog
++import org.chromium.ui.base.ViewUtils
++
++/** Activity-scoped surface for a Chromium extension popup WebContents. */
++class PopupHost(private val activity: Activity, view: View, onDismiss: Runnable) {
++    private val dialog = BottomSheetDialog(activity)
++    private val frame = FrameLayout(activity)
++
++    init {
++        frame.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
++        dialog.setContentView(frame)
++        dialog.setOnDismissListener { onDismiss.run() }
++        setContentHeight(ViewUtils.dpToPx(activity, 160f))
++    }
++
++    fun setContentHeight(height: Int) {
++        val available = activity.window.decorView.height
++        val maximum =
++            if (available > 0) available * 4 / 5 else ViewUtils.dpToPx(activity, 480f)
++        val minimum = minOf(ViewUtils.dpToPx(activity, 96f), maximum)
++        frame.layoutParams =
++            frame.layoutParams.apply { this.height = height.coerceIn(minimum, maximum) }
++    }
++
++    fun show() {
++        dialog.show()
++        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
++    }
++
++    fun destroy() {
++        dialog.setOnDismissListener(null)
++        dialog.dismiss()
++        frame.removeAllViews()
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/popup_proguard.flags b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/popup_proguard.flags
+new file mode 100644
+index 0000000..15fa18c
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/popup_proguard.flags
+@@ -0,0 +1,8 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++# CoordinatorLayout looks up this behavior by name from Material's layout XML.
++-keep,allowoptimization class com.google.android.material.bottomsheet.BottomSheetBehavior {
++    public <init>(android.content.Context, android.util.AttributeSet);
++}

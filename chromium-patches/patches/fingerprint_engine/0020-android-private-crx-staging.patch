@@ -1,0 +1,420 @@
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+index a52e4b3..1a1d4ee 100644
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -576,6 +576,15 @@
+   </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE" desc="Button to open the Android native file picker for a Chrome extension package. CRX and ZIP are file formats.">
+     Import CRX or ZIP
++  </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_IMPORT_PRIVATE_CRX" desc="Button and dialog title to import a Chrome extension file (CRX) from a private library.">
++    Import private CRX
++  </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_PRIVATE_CRX_URL" desc="Label for an extension private download link.">
++    Download URL
++  </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_PRIVATE_CRX_DIGEST" desc="Label for the required SHA-256 hex digest of the extension package.">
++    SHA-256 digest
+   </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE_INCOMPLETE" desc="Message displayed when the Android extension package import is cancelled or fails.">
+     Extension import did not complete
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index ad5929f..80e4632 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -97,7 +97,18 @@
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/android/extensions/extension_site_settings_android.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/common/url_constants.h"
++#include "crypto/secure_hash.h"
++#include "crypto/sha2.h"
++#include "net/base/load_flags.h"
++#include "net/base/net_errors.h"
++#include "net/base/url_util.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "url/url_constants.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "extensions/common/file_util.h"
+ #include "third_party/zlib/google/zip_reader.h"
+ #include "chrome/common/extensions/api/developer_private.h"
+@@ -1072,6 +1083,10 @@
+ }
+ 
+ #if BUILDFLAG(IS_ANDROID)
++namespace {
++constexpr size_t kMaxAndroidArchiveBytes = 32 * 1024 * 1024;
++}  // namespace
++
+ struct DeveloperPrivateInstallDroppedFileFunction::AndroidPackage {
+   explicit AndroidPackage(bool is_zip)
+       : archive_directory(new base::ScopedTempDir,
+@@ -1115,6 +1130,14 @@
+ #if BUILDFLAG(IS_ANDROID)
+   if (!CanImportAndroidPackage()) {
+     return RespondNow(Error("Local extension import is blocked by policy."));
++  }
++
++  if (params->download_url || params->sha256) {
++    if (select_file || !params->download_url || !params->sha256 ||
++        !user_gesture()) {
++      return RespondNow(Error("Invalid private CRX import request."));
++    }
++    return StartPrivateCrxImport(GURL(*params->download_url), *params->sha256);
+   }
+ 
+   if (select_file) {
+@@ -1148,7 +1171,8 @@
+     return RespondNow(Error(result.error()));
+   }
+ #else
+-  EXTENSION_FUNCTION_VALIDATE(!select_file);
++  EXTENSION_FUNCTION_VALIDATE(!select_file && !params->download_url &&
++                              !params->sha256);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   DeveloperPrivateAPI* api = DeveloperPrivateAPI::Get(browser_context());
+@@ -1227,6 +1251,7 @@
+   if (DetachAndroidFilePicker()) {
+     Release();  // Matched by the AddRef() before opening the picker.
+   }
++  private_crx_loader_.reset();
+   // The prompt can own a callback retaining us while waiting for an icon.
+   android_zip_prompt_.reset();
+ }
+@@ -1280,6 +1305,139 @@
+   }
+ }
+ 
++ExtensionFunction::ResponseAction
++DeveloperPrivateInstallDroppedFileFunction::StartPrivateCrxImport(
++    const GURL& url,
++    std::string sha256) {
++  std::array<uint8_t, crypto::kSHA256Length> digest;
++  if (!url.is_valid() || !url.has_host() || url.has_username() ||
++      url.has_password() || url.has_ref() ||
++      !(url.SchemeIs(url::kHttpsScheme) ||
++        (url.SchemeIs(url::kHttpScheme) && net::IsLocalhost(url))) ||
++      !base::HexStringToSpan(sha256, digest)) {
++    return RespondNow(Error("Enter a secure download URL and a SHA-256 digest."));
++  }
++  if (!GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++          FROM_HERE,
++          base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                             CreatePrivateCrxStage,
++                         Profile::FromBrowserContext(browser_context())->GetPath()),
++          base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::
++                             DownloadPrivateCrx,
++                         this, url, base::ToLowerASCII(sha256)))) {
++    return RespondNow(Error("Could not schedule private CRX staging."));
++  }
++  return RespondLater();
++}
++
++// static
++std::unique_ptr<DeveloperPrivateInstallDroppedFileFunction::AndroidPackage>
++DeveloperPrivateInstallDroppedFileFunction::CreatePrivateCrxStage(
++    const base::FilePath& profile_path) {
++  auto package = std::make_unique<AndroidPackage>(/*is_zip=*/false);
++  if (!package->archive_directory->CreateUniqueTempDirUnderPath(profile_path)) {
++    return nullptr;
++  }
++  package->archive =
++      package->archive_directory->GetPath().AppendASCII("extension.crx");
++  return package;
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::DownloadPrivateCrx(
++    const GURL& url,
++    std::string sha256,
++    std::unique_ptr<AndroidPackage> package) {
++  if (!package || !CanImportAndroidPackage()) {
++    Respond(Error("Private CRX staging is no longer available."));
++    return;
++  }
++  android_package_ = std::move(package);
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = url;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_DISABLE_CACHE;
++  constexpr net::NetworkTrafficAnnotationTag traffic_annotation =
++      net::DefineNetworkTrafficAnnotation("android_private_crx_import", R"(
++        semantics {
++          sender: "Android extension management"
++          description: "Fetches a CRX to the current profile's private staging directory."
++          trigger: "The user enters a private extension link and digest and chooses Import."
++          data: "The user-supplied URL, which may contain a short-lived signature."
++          destination: OTHER
++        }
++        policy {
++          cookies_allowed: NO
++          setting: "This request is explicitly initiated from the extensions page in developer mode."
++          policy_exception_justification: "Manual import respects the normal extension installation policies."
++        })");
++  private_crx_loader_ =
++      network::SimpleURLLoader::Create(std::move(request), traffic_annotation);
++  private_crx_loader_->SetTimeoutDuration(base::Seconds(30));
++  private_crx_loader_->SetOnRedirectCallback(base::BindRepeating(
++      [](DeveloperPrivateInstallDroppedFileFunction* function, const GURL&,
++         const net::RedirectInfo&, const network::mojom::URLResponseHead&,
++         std::vector<std::string>*) {
++        scoped_refptr<DeveloperPrivateInstallDroppedFileFunction> keep_alive(function);
++        function->private_crx_loader_.reset();
++        function->Respond(
++            function->Error("Private CRX download links must not redirect."));
++      },
++      base::Unretained(this)));
++  auto factory = browser_context()->GetDefaultStoragePartition()
++                     ->GetURLLoaderFactoryForBrowserProcess();
++  private_crx_loader_->DownloadToFile(
++      factory.get(),
++      base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::VerifyPrivateCrx,
++                     this, std::move(sha256)),
++      android_package_->archive, kMaxAndroidArchiveBytes);
++}
++
++void DeveloperPrivateInstallDroppedFileFunction::VerifyPrivateCrx(
++    std::string sha256,
++    base::FilePath downloaded) {
++  const bool complete = private_crx_loader_->NetError() == net::OK &&
++                        downloaded == android_package_->archive;
++  private_crx_loader_.reset();
++  if (!complete || !CanImportAndroidPackage()) {
++    Respond(Error("Could not download the private CRX."));
++    return;
++  }
++  if (!GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++          FROM_HERE,
++          base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::CheckPrivateCrx,
++                         std::move(android_package_), std::move(sha256)),
++          base::BindOnce(&DeveloperPrivateInstallDroppedFileFunction::OnAndroidPackageStaged,
++                         this))) {
++    Respond(Error("Could not schedule private CRX verification."));
++  }
++}
++
++// static
++std::unique_ptr<DeveloperPrivateInstallDroppedFileFunction::AndroidPackage>
++DeveloperPrivateInstallDroppedFileFunction::CheckPrivateCrx(
++    std::unique_ptr<AndroidPackage> package,
++    const std::string& sha256) {
++  base::File input(package->archive, base::File::FLAG_OPEN | base::File::FLAG_READ);
++  if (!input.IsValid()) {
++    return nullptr;
++  }
++  auto hash = crypto::SecureHash::Create(crypto::SecureHash::SHA256);
++  std::array<uint8_t, 16 * 1024> buffer;
++  while (true) {
++    const auto size = input.ReadAtCurrentPos(buffer);
++    if (!size) {
++      return nullptr;
++    }
++    if (*size == 0) {
++      break;
++    }
++    hash->Update(base::span(buffer).first(*size));
++  }
++  std::array<uint8_t, crypto::kSHA256Length> digest;
++  hash->Finish(digest);
++  return base::HexEncodeLower(digest) == sha256 ? std::move(package) : nullptr;
++}
++
+ // static
+ std::unique_ptr<DeveloperPrivateInstallDroppedFileFunction::AndroidPackage>
+ DeveloperPrivateInstallDroppedFileFunction::StageAndroidPackage(
+@@ -1287,7 +1445,6 @@
+     const base::FilePath& profile_path,
+     const base::FilePath& unpacked_path,
+     bool is_zip) {
+-  constexpr size_t kMaxArchiveBytes = 32 * 1024 * 1024;
+   auto package = std::make_unique<AndroidPackage>(is_zip);
+   if (!package->archive_directory->CreateUniqueTempDirUnderPath(profile_path)) {
+     return nullptr;
+@@ -1304,7 +1461,7 @@
+   size_t total_bytes = 0;
+   while (true) {
+     std::optional<size_t> size = input.ReadAtCurrentPos(buffer);
+-    if (!size || *size > kMaxArchiveBytes - total_bytes) {
++    if (!size || *size > kMaxAndroidArchiveBytes - total_bytes) {
+       return nullptr;
+     }
+     if (!*size) {
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index 3aa2770..9d3369e 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -41,6 +41,10 @@
+ #include "storage/browser/file_system/file_system_context.h"
+ #include "storage/browser/file_system/file_system_operation.h"
+ #endif  // !BUILDFLAG(IS_ANDROID)
++
++namespace network {
++class SimpleURLLoader;
++}
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+@@ -412,6 +416,16 @@
+   bool DetachAndroidFilePicker();
+   bool CanImportAndroidPackage();
+   void StartAndroidPackageImport(ui::FileInfo file);
++  ResponseAction StartPrivateCrxImport(const GURL& url, std::string sha256);
++  void DownloadPrivateCrx(const GURL& url,
++                          std::string sha256,
++                          std::unique_ptr<AndroidPackage> package);
++  void VerifyPrivateCrx(std::string sha256, base::FilePath downloaded);
++  static std::unique_ptr<AndroidPackage> CreatePrivateCrxStage(
++      const base::FilePath& profile_path);
++  static std::unique_ptr<AndroidPackage> CheckPrivateCrx(
++      std::unique_ptr<AndroidPackage> package,
++      const std::string& sha256);
+   static std::unique_ptr<AndroidPackage> StageAndroidPackage(
+       const base::FilePath& source,
+       const base::FilePath& profile_path,
+@@ -432,6 +446,7 @@
+   scoped_refptr<ui::SelectFileDialog> android_select_file_dialog_;
+   std::unique_ptr<ExtensionInstallPrompt> android_zip_prompt_;
+   std::unique_ptr<AndroidPackage> android_package_;
++  std::unique_ptr<network::SimpleURLLoader> private_crx_loader_;
+ #endif
+ };
+ 
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index 867013d..7022724 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -39,6 +39,26 @@
+       @close="${this.onPackDialogClose_}">
+   </extensions-pack-dialog>
+ ` : ''}
++<if expr="is_android">
++<cr-dialog id="privateImportDialog">
++  <div slot="title">$i18n{toolbarImportPrivateCrx}</div>
++  <div slot="body">
++    <cr-input id="privateDownloadUrl" label="$i18n{toolbarPrivateCrxUrl}"
++        type="url" autocomplete="off"></cr-input>
++    <cr-input id="privatePackageDigest" label="$i18n{toolbarPrivateCrxDigest}"
++        maxlength="64" autocomplete="off"></cr-input>
++  </div>
++  <div slot="button-container">
++    <cr-button class="cancel-button" @click="${this.onPrivateImportCancelClick_}">
++      $i18n{cancel}
++    </cr-button>
++    <cr-button class="action-button" id="privateImportSubmit"
++        @click="${this.onPrivateImportSubmitClick_}">
++      $i18n{toolbarImportPrivateCrx}
++    </cr-button>
++  </div>
++</cr-dialog>
++</if>
+ <div id="devDrawer" ?expanded="${this.expanded_}">
+   <div id="buttonStrip">
+     <cr-button ?hidden="${!this.canLoadUnpacked_()}" id="loadUnpacked"
+@@ -48,6 +68,9 @@
+ <if expr="is_android">
+     <cr-button id="importPackage" @click="${this.onImportPackageClick_}">
+       $i18n{toolbarImportPackage}
++    </cr-button>
++    <cr-button id="importPrivateCrx" @click="${this.onPrivateImportClick_}">
++      $i18n{toolbarImportPrivateCrx}
+     </cr-button>
+ </if>
+     <cr-button id="packExtensions" @click="${this.onPackClick_}">
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index 7c048c6..155a314 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
++import 'chrome://resources/cr_elements/cr_input/cr_input.js';
+ import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+ import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
+ import 'chrome://resources/cr_elements/policy/cr_tooltip_icon.js';
+@@ -208,6 +210,38 @@
+     } catch {
+       toast.show(this.i18n('toolbarImportPackageIncomplete'));
+     }
++  }
++
++  protected onPrivateImportClick_() {
++    this.shadowRoot.querySelector<HTMLElement&{showModal(): void}>(
++        '#privateImportDialog')?.showModal();
++  }
++
++  protected async onPrivateImportSubmitClick_() {
++    const field = (id: string) =>
++        this.shadowRoot.querySelector<HTMLElement&{value: string}>(id);
++    const url = field('#privateDownloadUrl');
++    const sha = field('#privatePackageDigest');
++    if (!url?.value.trim() || !sha?.value.trim()) {
++      return;
++    }
++    const link = url.value.trim();
++    const digest = sha.value.trim();
++    url.value = '';
++    sha.value = '';
++    this.onPrivateImportCancelClick_();
++    const toast = getToastManager();
++    try {
++      await chrome.developerPrivate.installDroppedFile(false, link, digest);
++      toast.show(this.i18n('toolbarLoadUnpackedDone'));
++    } catch {
++      toast.show(this.i18n('toolbarImportPackageIncomplete'));
++    }
++  }
++
++  protected onPrivateImportCancelClick_() {
++    this.shadowRoot.querySelector<HTMLElement&{close(): void}>(
++        '#privateImportDialog')?.close();
+   }
+ 
+   protected onPackClick_() {
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index bc7ff8f..bf14363 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -401,6 +401,9 @@
+       {"toolbarLoadUnpacked", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED},
+       {"toolbarLoadUnpackedDone", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE},
+       {"toolbarImportPackage", IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE},
++      {"toolbarImportPrivateCrx", IDS_EXTENSIONS_TOOLBAR_IMPORT_PRIVATE_CRX},
++      {"toolbarPrivateCrxUrl", IDS_EXTENSIONS_TOOLBAR_PRIVATE_CRX_URL},
++      {"toolbarPrivateCrxDigest", IDS_EXTENSIONS_TOOLBAR_PRIVATE_CRX_DIGEST},
+       {"toolbarImportPackageIncomplete",
+        IDS_EXTENSIONS_TOOLBAR_IMPORT_PACKAGE_INCOMPLETE},
+       {"toolbarPack", IDS_EXTENSIONS_TOOLBAR_PACK},
+diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
+index 43f6124..c6d2d37 100644
+--- a/chrome/common/extensions/api/developer_private.webidl
++++ b/chrome/common/extensions/api/developer_private.webidl
+@@ -672,7 +672,8 @@
+ 
+   // Installs the file dropped onto the associated page. On Android,
+   // selectFile opens the native extension package picker instead.
+-  static Promise<undefined> installDroppedFile(optional boolean selectFile);
++  static Promise<undefined> installDroppedFile(optional boolean selectFile,
++      optional DOMString downloadUrl, optional DOMString sha256);
+ 
+   // Notifies the browser that a user began a drag in order to install an
+   // extension.
+diff --git a/tools/typescript/definitions/developer_private.d.ts b/tools/typescript/definitions/developer_private.d.ts
+index 0a28c55..6678dee 100644
+--- a/tools/typescript/definitions/developer_private.d.ts
++++ b/tools/typescript/definitions/developer_private.d.ts
+@@ -454,7 +454,9 @@
+           Promise<ExtensionInfo[]>;
+       export function getExtensionSize(id: string): Promise<string>;
+       export function getProfileConfiguration(): Promise<ProfileInfo>;
+-      export function installDroppedFile(selectFile?: boolean): Promise<void>;
++      export function installDroppedFile(
++          selectFile?: boolean, downloadUrl?: string, sha256?: string):
++          Promise<void>;
+       export function loadUnpacked(options: LoadUnpackedOptions):
+           Promise<LoadError|null>;
+       export function notifyDragInstallInProgress(): void;

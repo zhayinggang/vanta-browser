@@ -68,6 +68,13 @@ class VantaApplication : Application() {
         }
         jobs.launch { runCatching { host.setForeground(visible) } }
     }
+
+    // The instrumentation fixture needs a private API certificate and an
+    // isolated SDK database while exercising this Activity's real lifecycle.
+    internal fun replaceInactiveHost(replacement: CoreHost): CoreHost {
+        check(foregroundOwner == null)
+        return host.also { host = replacement }
+    }
 }
 
 class MainActivity : Activity() {
@@ -235,8 +242,10 @@ class MainActivity : Activity() {
         // Full folders remain available in the manager with ListView recycling.
         quickLinks?.let { row ->
             row.removeAllViews()
-            state.projection.quickLinks.take(12).forEach { node ->
-                row.addView(button(node.title) { openLink() })
+            state.generation?.let { generation ->
+                state.projection.quickLinks.take(12).forEach { node ->
+                    row.addView(button(node.title) { openLink(generation, node.nodeUuid) })
+                }
             }
         }
         val status = state.status
@@ -268,7 +277,7 @@ class MainActivity : Activity() {
                     showingBookmarks?.dismiss()
                     showBookmarkFolder(node)
                 } else {
-                    openLink()
+                    openLink(generation, node.nodeUuid)
                 }
             }
             if (parent != null) setOnItemLongClickListener { _, _, index, _ ->
@@ -356,8 +365,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openLink() {
-        message.text = "连接 Chromium 内核后即可在当前环境打开书签。"
+    private fun openLink(generation: Long, nodeUuid: String) {
+        launchAction {
+            try {
+                host.openBookmark(generation, nodeUuid)
+            } catch (_: SdkException.NotReady) {
+                message.text = "请先选择 Chromium 环境。"
+            }
+        }
     }
 
     private fun launchAction(action: suspend () -> Unit) {

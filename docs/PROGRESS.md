@@ -901,3 +901,69 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 ## 2026-12-03 · Android 提交前复核
 
 `make test-patches` 通过 10/10，19 个补丁按序预检及应用通过。补齐 AndroidX Test Runner 后，`./gradlew :app:testDebugUnitTest --rerun :app:assembleDebugAndroidTest` 通过，25 项 JVM 单测通过并生成仪器测试 APK。本次未复跑真机。ADB 密钥与本机调试配置由 Git 忽略。T-502 接续签名 CRX、解压目录、跨环境隔离及商店/私库路径验收。
+
+## 2026-12-03 · T-502 与 T-503 Android 15 扩展验收
+
+### T-502 安装与隔离
+
+- Android 15（API 35）ARM64 真机已通过系统文件选择器取消、ZIP 权限拒绝与批准、本地签名 CRX 的原生权限批准。ZIP 与 CRX 批准后均在 MV3 Service Worker 中读写 `storage.local`，CRX 的注册 ID 与测试签名公钥一致。测试区分了安装权限、安装完成提示与卸载确认，使用系统文档选择器授权文件。
+- 快速切环境曾丢失刚更新的扩展偏好。受保护重启现等待已加载 Profile 和浏览器本地偏好写盘。Android 15 真机 A→B→A 通过。同一签名 CRX 在 B 独立注册并启用，存储初始为空。回到 A 后，注册 ID、禁用状态及原 `storage.local` 值均保留。
+- 独立复测在 Profile B 从扩展管理入口打开官方 Chrome Web Store。店面按 Android UA 提供桌面设备安装入口，测试使用该标签的桌面 UA 打开本机安装选项，真实下载、原生授权、按固定 ID 注册并启用 `Google Translate` 后卸载。官方 TLS 在 Chromium 校验，通过 Mac 的测试端口转发访问。
+- 解压目录从 Android `Documents` 取得系统目录授权后，经 Chromium 开发者入口注册。MV3 Worker 在该 Profile 读写 `storage.local`。合计通过 8 项安装验收。私库回环列表已发出对应 CRX 请求，测试服务返回签名包，手机端仍待核实 Downloads 落盘及后续原生安装。
+- `python3 mobile/android/tests/extensions.py --suite install --package <同签验收包名> --apk <APK> --verify-profile-isolation --store-item <官方测试项 ID>` 整套验收未通过。私库回环夹具复测仍提示 `Chromium did not deliver the exact .crx package to Downloads`，尝试原生「保存链接」时未出现对应操作。T-502 保持 `[/]`。接续时使用真机可达的私库预签名下载地址及已入库的签名 CRX，校验下载文件 SHA-256 后完成原生权限和 Profile 注册验收。
+- `cd mobile/android && ./gradlew -I <临时同签配置> testDebugUnitTest --rerun assembleDebug connectedDebugAndroidTest` 最终复跑耗时 27 秒，退出 0，报告 25/25 JVM 单测和 6/6 真机仪器测试通过，0 项跳过。同签配置沿用已有验收证书。
+
+### T-503 标签页、弹窗与内存回收
+
+- 已领取 T-503。复用 Chromium 的 TabModel 事件路由和 SessionID。Android 窗口焦点取自原生窗口集合。弹窗请求绑定 Profile、启动代数、窗口与标签 ID，Java 按请求令牌处理布局回调，Kotlin BottomSheet 托管当前扩展的 WebContents。由 Chromium 接收 `onTrimMemory`，按最近空闲时间请求回收当前常规 Profile 的 Worker，保留注册和持久存储。
+- `make test-patches` 通过 13/13。使用临时 Git 索引和对象目录，在固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 的真实 Chromium 树按序预检 23 个补丁。
+- VM2 沿用原 ARM64 热树。首轮成功增量 56 秒。Mac 由差分重建并核对 SHA-256，预检和 Android 15 真机覆盖安装成功。
+- 真机已实测 `tabs.create/update/query/remove` 和 `onCreated/onActivated/onUpdated/onRemoved`，在同一 Profile 的稳定窗口及标签 ID 上匹配。发现窗口路由在已有焦点的窗口中晚注册时漏报首次失焦，已在 Android 观察器注册时初始化焦点 ID。VM2 修复版独立包增量 111 秒。
+- 真机窄屏菜单触发了缺少扩展工具栏协调器的问题，已为手机布局接入协调器。回到主屏幕时，缩略图在分页子视图已脱离的状态下绘制并触发断言，已让指示点等待下一次布局。合入修复后，VM2 的验收包增量构建耗时 107.164 秒。Mac 差分重建与 VM2 哈希一致，ARM64 包预检通过。
+- 真机日志定位了 Material `BottomSheetBehavior` 的 XML 反射加载崩溃。补丁为该构造器添加 R8 保留规则，并从验收包 DEX 核对类已保留。VM2 独立包增量构建 102.347 秒。Mac 差分重建并校验一致。该 APK 通过 ARM64 预检并覆盖安装到真机。
+- VM2 恢复常用包名参数后，以 `autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk` 增量构建 128.707 秒。
+- Android 15 真机已验证工具栏 BottomSheet 向当前标签的内容脚本发消息、写入扩展存储、由 `window.close()` 关闭、重新打开及由返回键关闭。MV3 DNR 阻止了测试导航。独立复测中，Android 的内存回调回收空闲 Worker，唤醒后确认实例更新且存储值保留。返回前台时，`windows.onFocusChanged` 报告原 Profile 的窗口 ID。
+- `python3 mobile/android/tests/extensions.py --suite tabs-popup --package <同签验收包名> --apk <APK> --verify-profile-isolation` 退出 0，Android 15 ARM64 真机通过 6/6。Profile B 看不到 A 的测试标签或扩展动作，独立安装同一签名包后，B 的事件匹配自己的标签和窗口 ID。T-503 标为 `[x]`。按本轮范围先续接 T-502 私库安装路径，之后接续已领取的 T-504。
+- 真机复核 USB 调试和充电常亮设置与开测时一致。已撤除测试环境交接、ADB 正向与反向转发、临时文件和此前残留的 5 个测试扩展。验收流程恢复各测试 Profile 的开发者模式，确认无临时 Chromium 命令行文件。Gradle 清理的同签宿主和仪器包已恢复，独立验收 Chromium 仍可用于复测。
+
+## 2026-12-03 · T-502 私库暂存与 T-504 Android 真机书签联调
+
+### T-502 私库 CRX 暂存
+
+- Android 扩展管理页增加私库 CRX 入口。用户提供下载地址和 SHA-256，Chromium 在当前 Profile 的私有目录限量暂存，禁止重定向和请求携带账号 Cookie，后台以只读方式校验摘要，再走原生 CRX 验签与权限弹窗。暂存文件在请求结束时清理。
+- VM2 在固定提交 `4deb883708d3d25100c5aac2148aafc95dae95ac` 沿用 ARM64 热树。`autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk` 首个私库修复包增量编译 **190.738 秒**。Mac 差分重建后核对一致，ARM64 包预检通过。恢复默认包名参数后增量编译 **137.577 秒**。
+- 首个私库修复包在 Android 15 复跑 `--suite install --verify-profile-isolation --store-item <官方测试项 ID>` 全套退出 0，10/10 行为通过。私库错误摘要未注册扩展，正确摘要通过权限确认后按签名 ID 注册且 MV3 Worker 可用。套件初次 ZIP 注册间歇失败，排查发现启动阶段的扩展目录清理会删除尚待授权的 ZIP 解压目录。新增作用域保护，覆盖从解压排队到拒绝、注册或 Profile 关闭的窗口。
+- 修复前的同签 APK 实机延迟授权 35 秒后复现 ZIP 注册失败。合入作用域保护后，VM2 独立验收包增量编译 **112.918 秒**。差分重建校验一致。VM2 恢复默认包名后增量编译 **152.575 秒**。
+- 最终同签包在 Android 15 ARM64 真机上执行 `python3 -B mobile/android/tests/extensions.py --suite install --package <同签验收包名> --apk <APK> --verify-profile-isolation --store-item <官方测试项 ID>` 退出 0，**10/10 行为用例**通过。覆盖 ZIP 取消与确认、签名 CRX、解压目录、A→B→A 隔离、私库正确和错误摘要以及官方商店的真实下载和原生授权。另一次运行启用 `--wait-for-zip-cleanup`，延迟 35 秒的 ZIP 授权、注册和 Worker 存储通过。该轮官方店面加载超时，测试加入同源限次重载后在常规复跑中完成安装。T-502 标为 `[x]`，T-404 保持 `[/]`，桌面原生 CRX、扩权更新及私有包端到端验收待继续。
+
+### T-504 移动书签与跨端同步
+
+- 复用 `CoreHost`、`BookmarkBar`、Activity 生命周期与真实 Keystore。验收工具通过 SDK 已有 C ABI 为一次性本机 Go 服务添加仅对该验收客户端生效的 TLS 根证书。快捷栏与管理面板的链接校验当前书签绑定及活动 Chromium 环境，拒绝过期代数和非 HTTP(S) 地址。
+- `python3 -B mobile/android/tests/bookmarks.py --go-cache <本地构建缓存>` 两次退出 0，Android 15 ARM64 真机与本机 macOS arm64 定制 Chromium 共用真实 Go API、PostgreSQL 16 和 Redis 7。每轮均通过 **4/4 行为用例、1/1 联调仪器测试**。在 5,000 普通节点与两永久根基线上，桌面→Android 两次测得 0.879、**0.898 秒**，Android→桌面两次测得 0.708、**0.706 秒**。本机单调时钟从发起本地编辑计时至对端展示，包含测试端的观测开销。
+- Go 日志确认 Android 切后台时 WSS 结束。后台提交的桌面修改在 Android 返回前台后自动补拉。断开测试服务期间 Android 保留一笔待发操作，恢复后仅提交一次。Android、Go 和定制 Chromium 的两根及最终 **5,004** 个普通节点完整排序一致。T-504 标为 `[x]`，T-403 仍待其余桌面平台验收。
+
+### 公共回归
+
+- `make test-patches` 通过 13/13，25 个补丁按序通过固定 Chromium 提交预检。`cd mobile/android && ./gradlew -I <临时同签配置> testDebugUnitTest --rerun assembleDebug connectedDebugAndroidTest` 退出 0，JVM 26/26、Android 15 真机仪器测试 6/6，均无跳过。
+- 真机复查 ADB 正反向转发均为零，扩展样本、界面快照、书签联调数据和 Chromium 临时命令行已清理。USB 调试和充电常亮与测前一致。临时 Go API、PostgreSQL 和 Redis 实例已关停。构建差分和本轮中间 APK 已移除，最终同签验收 APK 与 VM2 热树保留。下一项可领取 T-505 Android 签名和升级验证。
+
+## 2026-12-03 · T-505 Android Release 签名与覆盖升级
+
+### 签名构建与校验
+
+- Release 签名只读取 keystore 路径、alias、库密码和密钥密码四项环境变量。`cd mobile/android && ./gradlew --offline assembleRelease bundleRelease` 在四项均缺失时退出 1，构建输出列出缺失项。`VANTA_ANDROID_VERSION_CODE` 可显式设置递增版本号。正常发行保留应用 ID `io.vanta.browser`，真机演练用 `-PvantaUpgradeAcceptance=true` 生成独立的非调试 Release 包，并用 `assembleReleaseAndroidTest` 生成同签仪器包。
+- 本机 macOS arm64 使用临时发布密钥执行 `./gradlew assembleRelease bundleRelease --no-daemon --no-configuration-cache`。默认 Release、独立旧版及独立新版首轮成功构建分别耗时 100.690、40.423 和 38.704 秒，最终同签仪器包增量构建 9.043 秒。`apksigner verify --verbose --print-certs` 确认 APK v2 签名。`jarsigner -verify` 和 `keytool -printcert -jarfile` 校验 AAB 签名及签名证书与 APK 一致。`bundletool 1.18.3` 校验 AAB 结构和清单，APK/AAB 应用 ID 与版本一致。两种格式均仅含 `arm64-v8a` 原生切片，核对 Rust SDK 和 JNA 库为 AArch64 ELF。
+
+默认 Release、独立旧版和独立新版的 APK/AAB 摘要记录留在本地。
+
+### Android 15 真机覆盖升级
+
+- `python3 -B mobile/android/tests/upgrade.py --old-apk <旧APK> --old-aab <旧AAB> --new-apk <新APK> --new-aab <新AAB> --test-apk <同签仪器APK> --bundletool <bundletool-all.jar> --go-cache <本地构建缓存>` 退出 0，Android 15（API 35）ARM64 真机 **4/4 仪器阶段**通过。两包由当前源码构建，`versionCode` 从 1 增至 2。经 Android 包管理器 `adb install -r` 实际替换，包 UID 和首次安装时间相同。
+- 使用本机 Go API、PostgreSQL 16 与 Redis 7 写入账号共享和环境隔离两套配置。关闭 Go 服务后旧版写入两空间共三笔离线编辑。新版在服务仍关闭时，核对 **2/2 环境**缓存及私有目录、**3/3 Keystore 加密记录**的原密文和实际解密结果、**3/3 离线操作**的持久化顺序与内容。SQLite 队列在 SDK 关闭后只读核对。联网后原会话自动恢复，两套运行配置一致。Go 收到两空间原有的三笔操作，节点 ID、父节点、内容和排序正确，Android 待发队列清空。
+- `python3 -B -m unittest discover -s mobile/android/tests -p 'test_upgrade.py'` 通过 4/4。缺失 Release 签名变量的环境下，`./gradlew --offline testDebugUnitTest assembleDebugAndroidTest` 退出 0，JVM 26/26，Debug 仪器包编译通过。
+- 已卸载独立验收应用和仪器包。真机 ADB 正反向转发均为零，USB 调试和充电常亮与测前一致。临时服务、设备样本、发布 keystore、密码配置和演练 APK/AAB 已清理。正式发行时从受管生产密钥库注入已登记的签名身份，沿用发行应用 ID 和证书并递增已发布版本号，重新构建和验签。宿主和定制 Chromium 的生产同签交接使用共同受信签名。
+- T-505 标为 `[x]`，Phase 5 全部验收完成。后续可继续验收已领取的 T-605 iOS 发行构建。
+
+## 2026-12-03 · Android 扩展与发行提交复核
+
+`make test-patches` 通过 13/13，25 个补丁按序预检及应用通过。升级脚本单测通过 4/4。`./gradlew --offline :app:testDebugUnitTest --rerun :app:assembleDebugAndroidTest` 通过，26 项 JVM 单测通过，Debug 仪器包构建成功。发布签名预检拒绝缺少凭据的构建。本轮沿用已记录的真机验收结果。验收包摘要与签名配置留在本地，后续接续 T-605。

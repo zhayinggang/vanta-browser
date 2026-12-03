@@ -1,0 +1,87 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+index 18e6c35..628ac20 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+@@ -295,7 +295,10 @@ public class ProcessInitializationHandler {
+         // initialized early so that ApplicationLifetime.terminate() can restart the process
+         // if a locale change occurs before post-native initialization.
+         ChromeLifetimeController.initialize();
+-        VantaAndroidProfileControl.onBrowserRuntimeReady(ApplicationLifetime::terminate);
++        VantaAndroidProfileControl.onBrowserRuntimeReady(
++                restart ->
++                        ProfileManagerUtils.flushPrefsBeforeRestart(
++                                () -> ApplicationLifetime.terminate(restart)));
+         ApplicationStatus.registerStateListenerForAllActivities(
+                 (_, newState) -> {
+                     if (newState == ActivityState.CREATED || newState == ActivityState.DESTROYED) {
+diff --git a/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java b/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
+index 1519ed6..ddeaeee 100644
+--- a/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
++++ b/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
+@@ -42,6 +42,15 @@ public class ProfileManagerUtils {
+         }
+     }
+ 
++    /** Runs the managed restart after loaded Profile preferences have reached disk. */
++    public static void flushPrefsBeforeRestart(Runnable onFlushed) {
++        if (!ProfileManager.isInitialized()) {
++            onFlushed.run();
++            return;
++        }
++        ProfileManagerUtilsJni.get().flushPrefsBeforeRestart(onFlushed);
++    }
++
+     public static void setFlushPersistentDataCallbackForTesting(@Nullable Runnable callback) {
+         sFlushPersistentDataHookForTesting = callback;
+         ResettersForTesting.register(() -> sFlushPersistentDataHookForTesting = null);
+@@ -74,6 +83,8 @@ public class ProfileManagerUtils {
+     public interface Natives {
+         void flushPersistentDataForAllProfiles();
+ 
++        void flushPrefsBeforeRestart(Runnable onFlushed);
++
+         void removeSessionCookiesForAllProfiles();
+     }
+ }
+diff --git a/chrome/browser/profiles/android/profile_manager_utils.cc b/chrome/browser/profiles/android/profile_manager_utils.cc
+index 30ba500..69942cd 100644
+--- a/chrome/browser/profiles/android/profile_manager_utils.cc
++++ b/chrome/browser/profiles/android/profile_manager_utils.cc
+@@ -6,6 +6,7 @@
+ #include <vector>
+ 
+ #include "base/android/jni_android.h"
++#include "base/barrier_closure.h"
+ #include "base/functional/bind.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -64,6 +65,29 @@ static void JNI_ProfileManagerUtils_FlushPersistentDataForAllProfiles(
+   }
+ }
+ 
++static void JNI_ProfileManagerUtils_FlushPrefsBeforeRestart(
++    JNIEnv* env,
++    const JavaRef<jobject>& on_flushed) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto done = base::BindOnce(&jni_zero::RunRunnable,
++                            base::android::ScopedJavaGlobalRef<jobject>(on_flushed));
++  if (!g_browser_process || !g_browser_process->profile_manager()) {
++    std::move(done).Run();
++    return;
++  }
++
++  auto profiles = g_browser_process->profile_manager()->GetLoadedProfiles();
++  PrefService* local_state = g_browser_process->local_state();
++  auto flush = base::BarrierClosure(profiles.size() + (local_state != nullptr),
++                                    std::move(done));
++  for (Profile* profile : profiles) {
++    profile->GetPrefs()->CommitPendingWrite(flush);
++  }
++  if (local_state) {
++    local_state->CommitPendingWrite(flush);
++  }
++}
++
+ static void JNI_ProfileManagerUtils_RemoveSessionCookiesForAllProfiles(
+     JNIEnv* env) {
+   std::ranges::for_each(

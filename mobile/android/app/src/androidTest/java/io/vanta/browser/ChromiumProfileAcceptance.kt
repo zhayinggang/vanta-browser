@@ -1,8 +1,10 @@
 package io.vanta.browser
 
+import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -36,6 +38,32 @@ class ChromiumProfileAcceptance {
 
     @get:Rule
     val files = TemporaryFolder.builder().parentFolder(context.cacheDir).assureDeletion().build()
+
+    @Test
+    fun enterDocumentSearchQuery() = runBlocking {
+        val query = requireNotNull(InstrumentationRegistry.getArguments().getString("vantaQuery"))
+        require(query.matches(Regex("[0-9]{12}")))
+        val automation = instrumentation.getUiAutomation(
+            UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES,
+        )
+        withTimeout(8_000) {
+            while (true) {
+                val root = automation.rootInActiveWindow
+                val packageName = root?.packageName?.toString()
+                if (root != null && packageName != null && packageName.endsWith(".documentsui")) {
+                    val field = root.findAccessibilityNodeInfosByViewId("$packageName:id/search_src_text")
+                        .singleOrNull { it.isEditable && it.isVisibleToUser }
+                    if (field != null) {
+                        assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+                        }))
+                        return@withTimeout
+                    }
+                }
+                delay(100)
+            }
+        }
+    }
 
     @Test
     fun selectThroughHost() = runBlocking {

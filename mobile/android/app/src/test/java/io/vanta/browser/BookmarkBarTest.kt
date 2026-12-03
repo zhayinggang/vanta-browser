@@ -46,6 +46,22 @@ class BookmarkBarTest {
     }
 
     @Test
+    fun quickLinkRequiresTheCurrentBindingAndAWebAddress() = runTest {
+        val valid = link(6, BAR)
+        val invalid = link(7, BAR).copy(url = "file:///tmp/foreign")
+        val model = BookmarkBar(backgroundScope)
+        val port = FakeBookmarkPort(roots + valid + invalid)
+        model.bind(1, SCOPE, port)
+        runCurrent()
+        assertEquals(valid.url, model.link(1, valid.nodeUuid))
+        assertTrue(runCatching { model.link(1, invalid.nodeUuid) }.exceptionOrNull() is IllegalArgumentException)
+
+        model.bind(2, SCOPE, port)
+        runCurrent()
+        assertTrue(runCatching { model.link(1, valid.nodeUuid) }.exceptionOrNull() is SdkException.Closed)
+    }
+
+    @Test
     fun offlineEditsAreAcknowledgedByThePortAndReappearAfterRebind() = runTest {
         val port = FakeBookmarkPort(roots).apply { online = false }
         val bar = BookmarkBar(backgroundScope)

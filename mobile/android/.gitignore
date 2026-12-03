@@ -2,4 +2,11 @@
 /.idea/
 /.kotlin/
 /local.properties
+.signing/
+signing.properties
+*.signing.env
+*.keystore
+*.jks
+*.p12
+*.pfx
 **/build/

@@ -13,3 +13,9 @@
 0013-android-profile-lint.patch
 0014-android-readonly-extension-picker.patch
 0015-android-extension-picker-lifetime.patch
+0016-android-extension-tabs-and-popup.patch
+0017-android-extension-worker-memory.patch
+0018-android-flush-profile-prefs-on-handoff.patch
+0019-android-background-pager-layout.patch
+0020-android-private-crx-staging.patch
+0021-android-zip-import-garbage-collection.patch

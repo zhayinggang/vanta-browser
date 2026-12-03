@@ -109,6 +109,7 @@ internal interface ProfileWindow {
     suspend fun attach(binding: WindowBinding): Boolean
     suspend fun detach(generation: Long)
     fun launch() = Unit
+    fun openLink(address: String) { throw SdkException.Unavailable() }
 }
 
 /** In-process window binding for host tests. */
@@ -313,6 +314,16 @@ internal class CoreHost(
                 }
                 throw failure
             }
+        }
+    }
+
+    suspend fun openBookmark(generation: Long, nodeUuid: String): Unit = withContext(ui) {
+        windowLock.withLock {
+            requireSession()
+            if (browserGeneration != profileGeneration || mutableState.value.profile == null) {
+                throw SdkException.NotReady()
+            }
+            window.openLink(bookmarkBar.link(generation, nodeUuid))
         }
     }
 

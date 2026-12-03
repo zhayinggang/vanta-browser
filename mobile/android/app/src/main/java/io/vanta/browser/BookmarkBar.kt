@@ -168,6 +168,12 @@ class BookmarkBar(private val scope: CoroutineScope) {
         synchronize(active)
     }
 
+    internal fun link(generation: Long, nodeUuid: String): String = synchronized(guard) {
+        if (binding?.generation != generation) throw SdkException.Closed()
+        val address = mutableState.value.projection.node(nodeUuid)?.takeIf { it.nodeType == NodeType.URL }?.url
+        webAddress(requireNotNull(address) { "书签链接已不存在。" })
+    }
+
     suspend fun enqueue(ops: List<BookmarkPatchOp>) {
         val active = synchronized(guard) { binding } ?: throw SdkException.Closed()
         persist(active, ops)
