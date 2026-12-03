@@ -70,6 +70,10 @@ HOOKS = {
     "third_party/blink/renderer/core/css/local_font_face_source.cc": [
         "!policy->AllowsName(name)", "policy->AllowsTypeface(*typeface)", "remote_->GetAllowlist(",
     ],
+    "vanta/fingerprint_engine/profile_preferences.cc": ['AppendSwitchASCII("vanta-timezone"'],
+    "services/device/time_zone_monitor/time_zone_monitor.cc": [
+        '"vanta-timezone"', "PinnedTimeZone()",
+    ],
 }
 
 def build_args(platform, cpu):

@@ -33,7 +33,7 @@ export type LoginInput =
 export interface ProfilePreferences {
   schema_version: 1;
   languages?: string[] | null;
-  /** A supported macOS IANA time zone, such as Asia/Tokyo. */
+  /** A canonical IANA time zone supported by the host, such as Asia/Tokyo. */
   timezone?: string | null;
   /** proxy_only requires a proxy. disabled closes the browser's P2P network path. */
   webrtc_policy?: "default" | "proxy_only" | "disabled" | null;

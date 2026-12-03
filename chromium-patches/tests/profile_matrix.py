@@ -567,9 +567,7 @@ def runtime(config, proxy):
         "fingerprint": {
             "schema_version": 1,
             "languages": config.languages,
-            # The timezone fingerprint is macOS-only: the kernel's SetTimeZone and the
-            # daemon's zoneinfo check both require /usr/share/zoneinfo.
-            "timezone": None if sys.platform == "win32" else config.timezone,
+            "timezone": config.timezone,
             "webrtc_policy": config.webrtc_policy,
             "user_agent": {"platform": platform, "chromium_major": 159,
                            "product_version": config.product_version},
@@ -626,9 +624,8 @@ def check_observations(result, config):
     for context in ("main", "frame", "worker"):
         observed = result[context]
         require(observed["languages"] == list(config.languages), f"{config.marker}: {context} languages")
-        if sys.platform != "win32":
-            require(observed["timezone"] == config.timezone, f"{config.marker}: {context} time zone")
-            require(observed["offsets"] == list(config.offsets), f"{config.marker}: {context} DST offsets")
+        require(observed["timezone"] == config.timezone, f"{config.marker}: {context} time zone")
+        require(observed["offsets"] == list(config.offsets), f"{config.marker}: {context} DST offsets")
         for field in ("userAgent", "hints", "cores", "memory"):
             require(observed[field] == main[field], f"{config.marker}: inconsistent {context} {field}")
         if context != "worker":

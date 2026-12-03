@@ -1,0 +1,128 @@
+diff --git a/services/device/time_zone_monitor/time_zone_monitor.cc b/services/device/time_zone_monitor/time_zone_monitor.cc
+index 5851ef75ab..f618d4237f 100644
+--- a/services/device/time_zone_monitor/time_zone_monitor.cc
++++ b/services/device/time_zone_monitor/time_zone_monitor.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "services/device/time_zone_monitor/time_zone_monitor.h"
+ 
++#include "base/command_line.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/trace_event/trace_event.h"
+@@ -12,8 +13,37 @@
+ 
+ namespace device {
+ 
+-TimeZoneMonitor::TimeZoneMonitor()
+-    : timezone_(icu::TimeZone::createDefault()) {}
++namespace {
++
++// Vanta fingerprint: a bootstrapped profile may pin the JavaScript time
++// zone. When the projected switch is present the browser advertises that
++// identifier ahead of any host detection; renderers install it as their
++// process ICU default through the existing TimeZoneMonitor client path.
++// Without the switch the host behavior below is unchanged.
++std::unique_ptr<icu::TimeZone> PinnedTimeZone() {
++  const std::string zone_id =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          "vanta-timezone");
++  if (zone_id.empty()) {
++    return nullptr;
++  }
++  std::unique_ptr<icu::TimeZone> zone(
++      icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(zone_id)));
++  if (*zone == icu::TimeZone::getUnknown()) {
++    return nullptr;
++  }
++  return zone;
++}
++
++}  // namespace
++
++TimeZoneMonitor::TimeZoneMonitor() {
++  if (std::unique_ptr<icu::TimeZone> pinned = PinnedTimeZone()) {
++    timezone_ = std::move(pinned);
++  } else {
++    timezone_ = base::WrapUnique(icu::TimeZone::createDefault());
++  }
++}
+ 
+ TimeZoneMonitor::~TimeZoneMonitor() {
+   DCHECK(thread_checker_.CalledOnValidThread());
+@@ -55,6 +85,9 @@ void TimeZoneMonitor::UpdateIcuAndNotifyClients(
+ 
+ // static
+ std::unique_ptr<icu::TimeZone> TimeZoneMonitor::DetectHostTimeZoneFromIcu() {
++  if (std::unique_ptr<icu::TimeZone> pinned = PinnedTimeZone()) {
++    return pinned;
++  }
+   return base::WrapUnique(icu::TimeZone::detectHostTimeZone());
+ }
+ 
+diff --git a/vanta/fingerprint_engine/BUILD.gn b/vanta/fingerprint_engine/BUILD.gn
+index 2d900e278a..8410cd29b7 100644
+--- a/vanta/fingerprint_engine/BUILD.gn
++++ b/vanta/fingerprint_engine/BUILD.gn
+@@ -6,5 +6,6 @@ source_set("runtime") {
+   deps = [
+     "//base",
+     "//base/version_info",
++    "//third_party/icu",
+   ]
+ }
+diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
+index 5f5c501062..10330b1c0d 100644
+--- a/vanta/fingerprint_engine/profile_preferences.cc
++++ b/vanta/fingerprint_engine/profile_preferences.cc
+@@ -1,6 +1,7 @@
+ #include "vanta/fingerprint_engine/profile_preferences.h"
+ 
+ #include <algorithm>
++#include <memory>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -22,6 +23,11 @@
+ #include "base/files/file_util.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include "third_party/icu/source/common/unicode/unistr.h"
++#include "third_party/icu/source/i18n/unicode/timezone.h"
++#endif
++
+ namespace vanta {
+ namespace {
+ 
+@@ -97,6 +103,30 @@ bool SetTimeZone(const std::string& zone) {
+   // Set the browser process's zone before ICU loads. The existing
+   // TimeZoneMonitor Mojo interface informs V8 and workers of that zone.
+   return base::Environment::Create()->SetVar("TZ", zone);
++#elif BUILDFLAG(IS_WIN)
++  // Windows ICU ignores TZ and reads the OS zone, so validate the profile
++  // zone against the bundled IANA tzdata instead. The patched device
++  // service advertises this id through the existing TimeZoneMonitor Mojo
++  // broadcast, and every renderer installs it as its process ICU default.
++  if (zone.size() > 64 || (zone != "UTC" && zone.find('/') == std::string::npos)) {
++    return false;
++  }
++  for (auto part : base::SplitStringPiece(zone, "/", base::KEEP_WHITESPACE,
++                                          base::SPLIT_WANT_ALL)) {
++    if (part.empty() || !std::ranges::all_of(part, [](char c) {
++          return base::IsAsciiAlphaNumeric(c) || c == '_' || c == '+' || c == '-';
++        })) {
++      return false;
++    }
++  }
++  std::unique_ptr<icu::TimeZone> tz(
++      icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(zone)));
++  if (*tz == icu::TimeZone::getUnknown()) {
++    return false;
++  }
++  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII("vanta-timezone",
++                                                            zone);
++  return true;
+ #else
+   return false;
+ #endif
