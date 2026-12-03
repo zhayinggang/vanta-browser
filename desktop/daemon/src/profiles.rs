@@ -6,12 +6,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -99,17 +99,35 @@ fn language_tag(tag: &str) -> bool {
         })
 }
 
-fn supported_timezone(zone: &str) -> bool {
-    cfg!(target_os = "macos")
-        && (zone == "UTC" || zone.contains('/'))
+fn iana_zones() -> &'static HashSet<&'static str> {
+    static ZONES: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    ZONES.get_or_init(|| {
+        include_str!("iana_zones.txt")
+            .lines()
+            .filter(|zone| !zone.is_empty())
+            .collect()
+    })
+}
+
+pub fn supported_timezone(zone: &str) -> bool {
+    let shape = (zone == "UTC" || zone.contains('/'))
         && zone.len() <= 64
         && zone.split('/').all(|part| {
             !part.is_empty()
                 && part
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-'))
-        })
-        && Path::new("/usr/share/zoneinfo").join(zone).is_file()
+        });
+    if !shape {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        return Path::new("/usr/share/zoneinfo").join(zone).is_file();
+    }
+    // Windows has no zoneinfo directory; the kernel validates against the ICU
+    // tzdata copy shipped in the build, and the daemon gates the same canonical
+    // identifiers here so a rejected name never reaches a running profile.
+    iana_zones().contains(zone)
 }
 
 impl Runtime {

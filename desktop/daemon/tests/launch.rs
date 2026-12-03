@@ -256,6 +256,40 @@ fn profile_settings_reject_unsupported_and_malformed_inputs() {
             .is_err());
     }
 }
+
+#[test]
+fn timezone_fingerprint_is_accepted_on_every_supported_platform() {
+    use serde_json::json;
+    for zone in ["UTC", "America/Toronto", "Asia/Tokyo", "Europe/Paris"] {
+        let parsed = serde_json::from_value::<Runtime>(json!({
+            "fingerprint": {"schema_version": 1, "timezone": zone},
+        }))
+        .unwrap();
+        assert!(parsed.validate().is_ok(), "canonical zone rejected: {zone}");
+        assert!(vanta_daemon::profiles::supported_timezone(zone));
+    }
+    for zone in [
+        "",
+        "Invalid/Missing",
+        "../etc/localtime",
+        "America//Toronto",
+        "America/Toronto/",
+        "A",
+    ] {
+        assert!(
+            !vanta_daemon::profiles::supported_timezone(zone),
+            "malformed zone accepted: {zone}"
+        );
+    }
+    if !cfg!(target_os = "macos") {
+        // The macOS path is a case-insensitive zoneinfo lookup of installed
+        // system links; the portable list holds canonical identifiers only.
+        assert!(!vanta_daemon::profiles::supported_timezone("US/Eastern"));
+        assert!(!vanta_daemon::profiles::supported_timezone(
+            "america/toronto"
+        ));
+    }
+}
 #[cfg(unix)]
 #[test]
 fn directory_rejects_links_and_shared_permissions() {
