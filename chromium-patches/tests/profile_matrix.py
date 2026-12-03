@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the macOS profile privacy matrix with the real daemon and two visible custom browsers."""
+"""Run the macOS or Windows profile privacy matrix with the real daemon and two visible custom browsers."""
 import argparse
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
@@ -561,14 +561,17 @@ def wait_daemon(root, process):
 
 
 def runtime(config, proxy):
+    platform = "Windows" if sys.platform == "win32" else "macOS"
     return {
         "proxy": proxy if config.webrtc_policy != "default" else None,
         "fingerprint": {
             "schema_version": 1,
             "languages": config.languages,
-            "timezone": config.timezone,
+            # The timezone fingerprint is macOS-only: the kernel's SetTimeZone and the
+            # daemon's zoneinfo check both require /usr/share/zoneinfo.
+            "timezone": None if sys.platform == "win32" else config.timezone,
             "webrtc_policy": config.webrtc_policy,
-            "user_agent": {"platform": "macOS", "chromium_major": 159,
+            "user_agent": {"platform": platform, "chromium_major": 159,
                            "product_version": config.product_version},
         },
     }
@@ -595,9 +598,10 @@ def check_headers(headers, observed, config, source, detailed=False):
     check_language(headers, config)
     require(headers["user-agent"] == observed["userAgent"], f"{config.marker}: UA header mismatch")
     hints = observed["hints"]
-    require(hints and hints["platform"] == "macOS", "native macOS Client Hints missing")
+    platform = "Windows" if sys.platform == "win32" else "macOS"
+    require(hints and hints["platform"] == platform, f"native {platform} Client Hints missing")
     require(brands(headers["sec-ch-ua"], source) == hints["brands"], "UA brand header mismatch")
-    require(headers["sec-ch-ua-platform"] == '"macOS"', "UA platform header mismatch")
+    require(headers["sec-ch-ua-platform"] == json.dumps(platform), "UA platform header mismatch")
     require(headers["sec-ch-ua-mobile"] == ("?1" if hints["mobile"] else "?0"),
             "UA mobile header mismatch")
     if detailed:
@@ -622,8 +626,9 @@ def check_observations(result, config):
     for context in ("main", "frame", "worker"):
         observed = result[context]
         require(observed["languages"] == list(config.languages), f"{config.marker}: {context} languages")
-        require(observed["timezone"] == config.timezone, f"{config.marker}: {context} time zone")
-        require(observed["offsets"] == list(config.offsets), f"{config.marker}: {context} DST offsets")
+        if sys.platform != "win32":
+            require(observed["timezone"] == config.timezone, f"{config.marker}: {context} time zone")
+            require(observed["offsets"] == list(config.offsets), f"{config.marker}: {context} DST offsets")
         for field in ("userAgent", "hints", "cores", "memory"):
             require(observed[field] == main[field], f"{config.marker}: inconsistent {context} {field}")
         if context != "worker":
@@ -734,7 +739,8 @@ def check_write(result, config):
 
 def verify_privacy_matrix(browser, daemon):
     with ExitStack() as stack:
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vt402-", dir="/tmp"))) / "ipc"
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix="vt402-", dir=None if sys.platform == "win32" else "/tmp"))) / "ipc"
         server = stack.enter_context(running_server(ProbeServer()))
         proxy = stack.enter_context(running_server(ThreadingHTTPServer(("127.0.0.1", 0), ProxyProbe)))
         proxy.tunnels = {}
@@ -755,7 +761,12 @@ def verify_privacy_matrix(browser, daemon):
                 started = daemon_rpc(root, "startProfile", profileId=profile_id)
                 require(started["ok"] and started["process"]["status"] == "running",
                         f"{config.marker}: custom kernel did not acknowledge the versioned profile")
-                paths.append((root / "local-profiles" / profile_id).resolve())
+                # Windows: the daemon forwards VANTA_IPC_DIR verbatim and Chromium
+                # matches the --user-data-dir string literally, so resolve() (which
+                # expands the 8.3 temp path) would break second-instance handoff.
+                # macOS: resolve() mirrors the daemon's canonicalize behind /tmp.
+                path = root / "local-profiles" / profile_id
+                paths.append(path if sys.platform == "win32" else path.resolve())
                 processes.append(started["process"])
             require(len(set(paths)) == 2 and processes[0]["pid"] != processes[1]["pid"],
                     "profiles share a directory or process")
@@ -886,10 +897,11 @@ def main():
     parser.add_argument("--browser", type=Path, default=browser, required=browser is None,
                         help="custom Chromium executable (or set VANTA_BROWSER_BIN)")
     parser.add_argument("--daemon", type=Path, default=os.environ.get("VANTA_DAEMON_BIN") or
-                        REPO / "desktop/daemon/target/debug/vanta-daemon")
+                        REPO / ("desktop/daemon/target/debug/vanta-daemon"
+                                + (".exe" if sys.platform == "win32" else "")))
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("run this profile matrix in a macOS GUI session")
+    if sys.platform not in ("darwin", "win32"):
+        parser.error("run this profile matrix in a macOS or Windows GUI session")
     for path in (args.browser, args.daemon):
         if not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f"expected an executable at {path}")

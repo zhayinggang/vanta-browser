@@ -30,9 +30,15 @@ class PatchTests(unittest.TestCase):
         self.assertFalse((self.src / "vanta").exists())
         apply(self.src, check_only=False)
         binary = self.temp / "contracts"
-        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Werror",
-                        "-I", str(self.src), str(ROOT / "tests/contracts.cc"), "-o", str(binary)], check=True)
-        subprocess.run([str(binary)], check=True)
+        compiler = os.environ.get("CXX", "c++")
+        if Path(compiler).stem == "cl":
+            argv = [compiler, "/nologo", "/std:c++17", "/W4", "/WX", "/I", str(self.src),
+                    str(ROOT / "tests/contracts.cc"), "/Fe:" + str(binary) + ".exe"]
+        else:
+            argv = [compiler, "-std=c++17", "-Wall", "-Werror",
+                    "-I", str(self.src), str(ROOT / "tests/contracts.cc"), "-o", str(binary)]
+        subprocess.run(argv, check=True)
+        subprocess.run([str(binary) + (".exe" if Path(compiler).stem == "cl" else "")], check=True)
 
     def test_broken_last_layer_is_atomic(self):
         queue = self.temp / "queue"

@@ -1,11 +1,12 @@
 // macOS acceptance for the pinned kernel. Capture only a disposable profile's default NetLog.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:http");
+const { tmpdir } = require("node:os");
 const { isAbsolute, join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -28,10 +29,10 @@ function identityEndpoint(value) {
 
 test("signed-out custom startup suppresses Google identity requests on an existing profile", { timeout: 55000 }, async t => {
   const kernel = process.env.VANTA_BROWSER_BIN;
-  assert.equal(process.platform, "darwin", "run this check on macOS");
+  assert.ok(["darwin", "win32"].includes(process.platform), "run this check on macOS or Windows");
   assert.equal(process.env.VANTA_BROWSER_MODE, "custom");
   assert.ok(kernel && isAbsolute(kernel), "set VANTA_BROWSER_BIN to the built Chromium executable");
-  const temp = await mkdtemp("/tmp/vanta-account-network-");
+  const temp = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "vanta-account-network-"));
   const id = randomUUID();
   const generation = randomUUID();
   const directory = join(temp, id);
@@ -81,7 +82,12 @@ test("signed-out custom startup suppresses Google identity requests on an existi
   while (!controlHits && Date.now() < deadline) await delay(25);
   assert.ok(controlHits > 0, "local positive-control document did not load");
   await delay(10000);
-  child.kill("SIGTERM");
+  if (process.platform === "win32") {
+    // Windows cannot deliver SIGTERM; taskkill without /F posts WM_CLOSE so the kernel flushes the NetLog.
+    spawnSync("taskkill", ["/pid", String(child.pid)]);
+  } else {
+    child.kill("SIGTERM");
+  }
   const [status, signal] = await exited;
   assert.ok(status === 0 || signal === "SIGTERM", "kernel did not shut down normally");
 

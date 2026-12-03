@@ -55,6 +55,7 @@ netlog*.json
 # Generated files
 __pycache__/
 *.pyc
+*.obj
 *.apk
 *.apks
 *.aab

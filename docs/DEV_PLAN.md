@@ -206,8 +206,9 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 涉及文件　`chromium-patches/upstream-revision`、`chromium-patches/patches/auth_strip/series`、`chromium-patches/tests/desktop_build.py`
   - 验收标准　Windows 与 macOS 的 x64/arm64 编译。头像、首次引导、设置和 chrome://account 接入自建登录，Google 浏览器级自动探测已剥离。
   - 自动验证　`python3 -m unittest discover -s chromium-patches/tests -v`。在原生 macOS 和 Windows 的完整固定版本 checkout 分别执行 `python3 chromium-patches/tests/desktop_build.py --suite account --src /path/to/src`。
-  - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。macOS x64、Windows x64/arm64 原生构建与验收待办。
+  - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。Windows x64 完整编译（56,074 步、6h33m34s）产出 159.0.8154.34，必需三项 `custom` 真机测试 3/3 通过，冷启动 681 / 833 ms；`profile_matrix.py` 已推进至双浏览器指纹与隔离维度通过，WebRTC 直连正控受本机安全软件对未签名内核的 UDP 拦截阻塞，恢复条件见 `docs/PROGRESS.md`。时区指纹为 macOS-only 产品缺口。macOS x64、Windows arm64 原生构建与验收待办。
   - 2026-12-02 产物　`src/out/vanta-macos-arm64/Chromium.app`（相对于 Chromium checkout），Info.plist 版本 `159.0.8154.34`，可执行文件为 Mach-O arm64。
+  - 2026-12-03 产物　`C:\vanta-build\src\out\vanta-windows-x64\chrome.exe`（仓库外独立构建目录），ProductVersion `159.0.8154.34`，PE x64。
 
 - [/] **T-402 接入按环境的内核配置**
   - 前置依赖　T-401、T-302

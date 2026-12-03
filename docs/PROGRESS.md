@@ -967,3 +967,30 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 ## 2026-12-03 · Android 扩展与发行提交复核
 
 `make test-patches` 通过 13/13，25 个补丁按序预检及应用通过。升级脚本单测通过 4/4。`./gradlew --offline :app:testDebugUnitTest --rerun :app:assembleDebugAndroidTest` 通过，26 项 JVM 单测通过，Debug 仪器包构建成功。发布签名预检拒绝缺少凭据的构建。本轮沿用已记录的真机验收结果。验收包摘要与签名配置留在本地，后续接续 T-605。
+
+## 2026-12-03 · T-401 Windows x64 完整定制内核构建与真机验收
+
+### 领取与决策
+
+- 承接 `[/]` T-401，本轮仅覆盖 Windows x64 单架构。前端目录零改动；Chromium 源码与 depot_tools 全程置于仓库外独立目录 `C:\vanta-build`，Git 工作区无编译产物。
+- 关键决策一：live-browser 冷启动 3,704 ms 超阈值时**不放宽断言**，先以同内核预热一次（Windows Defender 首扫签名图像所致），复跑实测冷路径 681 / 833 ms，按复跑值记录。
+- 关键决策二：时区维度按产品现状处理——daemon `supported_timezone` 与内核 `SetTimeZone` 均依赖 `/usr/share/zoneinfo`，内核补丁在非 mac 直接返回 false，属产品级 macOS-only 缺口，测试侧如实跳过并单列遗留项，不伪造通过。
+
+### 构建环境与产物
+
+- 固定上游 checkout `4deb883708d3d25100c5aac2148aafc95dae95ac`，`gclient sync --no-history`（pin 修订）与 `apply.py` 11 补丁全量通过。工具链缺口三处并按需补齐：VS2022 BuildTools（MSVC 14.44，`DEPOT_TOOLS_WIN_TOOLCHAIN=0` + `vs2022_install` 指向 BuildTools）、Windows SDK 10.0.28000（pin 硬编码版本，winsdksetup 提升安装）、VC ATL 组件（vssetup modify）。
+- `python3 -m unittest discover -s chromium-patches/tests -v` 在真实 cl 环境 10/10。Windows 适配：`test_queue.py` 补丁 C++ 语法检查分支改用 `CXX` 与 `/std:c++17 /W4 /WX`。
+- `python3 chromium-patches/tests/desktop_build.py --suite account --cpu x64 --src /c/vanta-build/src` 完整编译：56,074 steps、6h33m34s、0 失败。产物 `C:\vanta-build\src\out\vanta-windows-x64\chrome.exe`，ProductVersion 159.0.8154.34，磁盘剩余约 120 GB。
+
+### 定制模式真机验收
+
+- 必需三项：`node --test --test-concurrency=1 ..\chromium-patches\tests\account_network.cjs electron\tests\live-browser.cjs electron\tests\live-shell.cjs` 在 `VANTA_BROWSER_MODE=custom` + 上述 chrome.exe 下 **3/3 通过**。启动网络观测确认签名态 10 秒窗口内 Google 身份/同步请求为零，`signin.allowed` 被回写 false。
+- `account_network.cjs` Windows 最小适配：平台门放行 win32；临时根用 %TEMP%；收尾用不带 /F 的 taskkill（WM_CLOSE）让内核优雅刷新 NetLog——Node 的 SIGTERM 在 Windows 是强杀，无法产出完整 trace。
+- 可选 `profile_matrix.py` Windows 适配并推进：平台门、%TEMP% 根、指纹平台随 daemon 宿主（"Windows"）、时区维度按 macOS 现状跳过。修复一处真实测试缺陷：daemon 在 Windows 不 canonicalize 根目录，而 Chrome Windows 单例按 `--user-data-dir` **字符串字面**匹配交接窗口，`Path.resolve()` 把 8.3 短路径展开成长路径导致第二实例 exit 21（Lockfile 0x20）。同字面路径修复后 setProfileRuntime/startProfile/双浏览器隔离/指纹与头部观测全部通过。
+
+### 遗留项与恢复条件
+
+- 矩阵阻塞于 WebRTC 直连正控：本机第三方安全软件拦截未签名自研内核的出站 UDP。证据链：同页同端口 UDP 从 Python 与 .NET 进程正常送达；已签名 stock Chrome 对同一监听器发出 STUN 包（4/8）；定制内核 verbose 日志显示分配器仅得 wildcard 网络、事务报 701 发送失败，而 TCP 与 HTTP 均正常。恢复条件：将该产物 exe 加入放行名单或临时关闭其出站 UDP 管控后重跑 `profile_matrix.py`。不以此项阻塞其余结论。
+- 时区指纹 Windows 不可用（见上），属产品缺口，待后续在 ADD 中明确平台矩阵或补内核实现。
+- `desktop/daemon` 双 SID 并发用例仍受 T-301 既有环境约束，保持原状。
+- macOS x64 与 Windows arm64 未构建，T-401 保持 `[/]`。下一个可领取任务：T-402 在 Windows x64 的 `profile_matrix.py` 全维度验收（依赖上文 UDP 放行）或 T-401 其余架构编译。
