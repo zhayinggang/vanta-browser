@@ -104,8 +104,9 @@ jobs:
         run: |
           pnpm --dir desktop install --frozen-lockfile
           pnpm --dir desktop typecheck
-          pnpm --dir desktop test
           pnpm --dir desktop build
+          pnpm --dir desktop test
+          pnpm --dir desktop exec install-electron
           cargo build --locked --release --manifest-path desktop/daemon/Cargo.toml --target-dir desktop/daemon/target
           python chromium-patches/release/package_desktop.py ${{ matrix.platform }} \
             --chromium-out "$RUNNER_TEMP/vanta-chromium"
