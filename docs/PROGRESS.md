@@ -1288,3 +1288,19 @@ T-408 保持 `[/]`。Android 托管打包使用现有发布密钥，等待 GitHu
 Android 的四项签名 Secrets 已配置。首次托管运行通过公开内核下载与校验，工具链准备在 `sdkmanager` 命令查找处退出 127。工作流改用 runner 镜像内 Android SDK 的 `cmdline-tools/latest/bin/sdkmanager`，沿用原有 SDK、Build Tools 和 NDK 版本。[首次 Android 打包](https://github.com/zhayinggang/vanta-browser/actions/runs/47364423240)
 
 在 `PATH` 缺少 `sdkmanager` 的环境中复验了工作流的工具准备步骤。`actionlint .github/workflows/package.yml`、`make test-patches`（28/28）、`make test-desktop` 和 `git diff --check` 通过。接续复跑 Android 托管打包并复核两个 APK 和 AAB 的签名证书。
+
+## 2026-12-05 · T-408 发布并登记 Windows x64 内核
+
+沿用 T-401 的仓库外固定源码树，以 `mini_installer` 目标续编（驱动脚本复刻 `release/build.py` 的 `require_pin`、`patched_checkout`、`brand_overlay` 与 `gn/windows/args.gn` 有效值比对）。本轮不是增量：前一次驱动异常退出时 `patched_checkout` 在收尾把 26 个补丁反向回滚，重写了 108 个源文件的修改时间，而 siso 无本地输出缓存，ninja 重排 69,918 条边，实际耗时 4h44m17s。产出 `chrome.7z` 622,546,016 字节，255 个条目全为 `Method = Copy`，构建结束后源码树 `git status` 为 0 条改动。
+
+结构与安全复核：解包得 `Chrome-bin/chrome.exe` 与版本目录 `159.0.8154.34`，`chrome.dll` 475,210,240、`icudtl.dat` 10,686,384、`Locales/en-US.pak` 601,880 字节齐备。`python3 chromium-patches/release/verify.py --platform windows --artifact Chrome-bin --arch x64 --preflight` 输出 `Windows structure OK: x64, 12 PE32+ file(s)`，退出 0。发布前扫描 254 个文件、622,544,202 字节：禁用后缀与命名命中 0，构建机路径、用户目录路径、令牌、私钥标记命中 0；`symbol_level = 1` 未把 PDB 路径写进 PE 调试目录。首轮报出的 `Chrome-bin/debug.log` 复核为解包目录内 `chrome.exe --version` 现场写出的日志，不属于归档内容，删除后复扫命中归零。
+
+发布与登记：`kernel_artifact.py pack windows` 生成 `chromium.tar.gz` 288,800,385 字节，`sha256 b49a4020bd7d92922fa5a7b6c55efbf4beb74161fb857977a94499fa06627527`，清单记 `chromium_commit 4deb883708d3d25100c5aac2148aafc95dae95ac` 与 `release_commit cbbce30e03fe808f17af2c76f0ef3024244ac35b`。`unpack --expected-sha256` 还原的 `chrome.7z` 与构建产物逐字节一致。[Windows x64 内核 Release](https://github.com/zhayinggang/vanta-kernels/releases/tag/kernel-159.0.8154.34-windows-x64-r1) 为预发布，两个附件的 GitHub `digest` 与本地摘要一致；匿名下载已复核清单文件摘要，288 MB 归档因本机到 GitHub 的间歇连接重置改走带退避的重试循环。登记提交 `228821f5cedc66203d030263b97dca296cff6565` 写入 Release 标签、归档摘要和 `kernel_release.py inputs windows` 的 `db55e2b361e249802ffa8c140fe4207f1f293125dc917e8b7d275a10b270ca09`，`matrix --platform windows`、`matrix --platform all` 与 `git diff --check` 通过。
+
+前置修复：`kernel_inputs` 原先按 `Path` 比较排序 `brand/`，Windows 大小写不敏感而 Linux 按码位排序，导致本机算出的指纹与 ubuntu runner 不同，误判成 macOS 登记过期。改为按文件名排序并以 `BRANDING` 换行归一化收尾后，Windows 与 Linux 三端指纹一致，已登记的 macOS `9d1adfcfe5f8a97c…` 与 Android `59e010e6044a714d…` 均复验通过。
+
+托管打包：`Package Vexel` 以 `platform=windows` 手动触发，[运行 #6](https://github.com/zhayinggang/vanta-browser/actions/runs/47384308741) 在 `228821f` 上完成并成功，`select-kernels` 通过说明 Linux runner 认可登记的输入指纹；作业日志含 `Windows structure OK: x64, 12 PE32+ file(s)`、桌面协议 3/3 与两条 `Packaged` 记录。按产物归档的中央目录核对 `vanta-windows-x64-setup.exe` 303,408,073 字节、`vanta-windows-x64.zip` 425,694,495 字节。
+
+发现与遗留：`release/build.py` 的 `BRAND_ICONS` 只覆盖九个图标，不覆盖 `chrome/app/theme/chromium/BRANDING`，而 `kernel_inputs` 把 `BRANDING` 计入指纹，因此改动 `BRANDING` 会更换登记指纹却不改变已编内核实文件；本轮内核的 PE `ProductName` 仍为 `Chromium`（补丁 0005 只把品牌写进 UA 与 Client Hints，macOS 由 `package_desktop.py` 在打包层覆写 `CFBundleDisplayName`，Windows 无等价覆写点）。收口方案是把 `BRANDING` 纳入覆盖清单或从指纹剔除，随下一次内核重建验证。本机另受限于未签名内核的出站 UDP 拦截，安装包的真机首启验收仍待可放行环境。
+
+下一个可领取任务：Windows 安装包在放行环境的首启与内核身份验收，或 T-408 三端产物汇总复核。T-408 保持 `[/]`。

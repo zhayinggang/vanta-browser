@@ -258,6 +258,7 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 涉及文件　`.github/workflows/package.yml`、`chromium-patches/release/{build.py,kernel_artifact.py,kernel_release.py,kernel-releases.json,package_desktop.py,windows-setup.iss}`、`core-sdk/scripts/package-mobile.sh`、`mobile/android/package-release.sh`
   - 验收标准　使用指定 Release 标签的内核运行时，校验输入指纹和归档摘要后打包。已登记平台可独立打包。Windows 产出 EXE 与 ZIP，macOS 产出 DMG 与 ZIP，桌面包均含 Electron、Daemon 和定制 Chromium。Android 产出同签宿主与 Chromium APK，以及宿主 AAB。三端最终产物可从应用仓库的 Actions 运行下载。
   - 自动验证　`actionlint .github/workflows/package.yml`、`make test-patches`、`make test-desktop`，并通过首个标签或手动运行验证跨仓库下载校验及 GitHub 托管打包。
+  - 当前进展　Windows x64 内核已构建、发布并登记（`kernel-159.0.8154.34-windows-x64-r1`，归档摘要 `b49a4020…`、输入指纹 `db55e2b3…`），`package.yml` 手动运行 #6 成功产出 `vanta-windows-x64-setup.exe` 与 `vanta-windows-x64.zip`。三项 Linux/Windows 指纹差异已修复并复验 macOS 与 Android 登记。待办：`BRANDING` 未随 `BRAND_ICONS` 覆盖导致内核 PE 仍为 `Chromium`，以及安装包在放行环境的首启验收。命令与结果见 `docs/PROGRESS.md` 的 2026-12-05 条目。
 
 ## Phase 5 · Android 移动端
 
