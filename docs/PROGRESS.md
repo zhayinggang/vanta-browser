@@ -1244,3 +1244,25 @@ T-408 保持 `[/]`。在已将 Inno Setup 6.3 或更高版本的 `ISCC.exe` 加�
 ## 2026-12-04 · 打包与品牌提交前复核
 
 `actionlint`、`make test-patches`（18/18）、发布脚本语法检查、桌面构建、Electron 进程测试（11/11）及 Playwright（11/11）通过。Android 调试 APK 编译通过，iOS 配置和图标清单校验通过。Git 忽略本地 runner 凭据和桌面安装产物。T-408 仍待 Windows 原生安装包和三端标签构建验收。
+
+## 2026-12-04 · T-408 自托管编译与 GitHub 托管打包
+
+同一标签运行分两段。自托管 runner 复用固定版本 Chromium 工作区编译，通过保留 7 天的 Actions 中间产物交接内核。每份产物只含运行时 TAR 和校验清单。GitHub 托管 runner 校验发布提交、Chromium 提交、平台和 SHA-256 后解包，再运行桌面协议测试或 Android JVM 测试并打包。Android 签名 Secrets 只交给托管 Linux 的签名步骤。
+
+`actionlint .github/workflows/package.yml`、Python 3.12 下的 `make test-patches`（23/23）、`make test-desktop`、Android JVM 单测和发布脚本语法检查通过。本机 macOS arm64 真实内核通过归档往返，主程序字节一致且结构预检通过。用解包内核生成的 ZIP 和 DMG 分别通过 `unzip -tq` 和 `hdiutil verify`。T-408 保持 `[/]`，待三端首次标签运行，验证 Actions 中间产物上传、下载、最终打包和 Windows 原生安装。
+
+## 2026-12-04 · T-408 发布现有内核并接入托管打包
+
+已将现有 Chromium 159.0.8154.34 macOS arm64 内核上传到 `vanta-kernels` 的第一个公开预发布。归档前从副本移除含本机路径的调试符号，重新签名并验证。Release 附件包含内核运行时和 SHA-256 清单。[内核 Release](https://github.com/zhayinggang/vanta-kernels/releases/tag/kernel-159.0.8154.34-r1)
+
+应用仓库登记首个内核。GitHub 托管 runner 按锁定标签下载内核，校验平台、Chromium 固定提交和归档 SHA-256 后解包。推送新标签或手动选择 `all` 时打包已登记的平台。应用打包时复核输入指纹，发现 Chromium 固定版本、补丁队列或构建输入变更时要求重新核验内核。Git 忽略本地内核运行时、归档和 Release 附件清单。Android 签名值由 GitHub Actions Secrets 注入。
+
+| 验证 | 结果 |
+| --- | --- |
+| `actionlint .github/workflows/package.yml`、`make test-patches`、`make test-desktop`、`node --test desktop/electron/tests/process.test.cjs`、`bash -n mobile/android/package-release.sh` | 均通过。补丁与发布脚本 27 项测试（含品牌图标覆盖失败后恢复工作区）、桌面协议 3 项及 Electron 进程契约 11 项通过。 |
+| `kernel_release.py matrix --platform all` | 只选中 macOS arm64，单独选择未登记的 Windows 或 Android 时明确报错。 |
+| 公开 HTTPS 下载、`kernel_artifact.py unpack macos`、`codesign --verify --deep --strict` | 两个附件均能匿名下载，归档摘要与 GitHub 元数据及应用仓库登记值一致。解包后签名验证通过。 |
+| 使用归档往返后的内核复跑私库 CRX 执行与 Crashpad | 原生 MV3、真实上传与 SDK 暂存、账号隔离、Crashpad 与诊断 ZIP 脱敏均通过。 |
+| `package_desktop.py macos`、`unzip -tq`、`hdiutil verify` | 用公开 Release 下载的内核在本机生成了 DMG 和 ZIP，两者校验通过。 |
+
+T-408 保持 `[/]`。接下来先验收 macOS 托管打包。Android 需包含新版私库 CRX 的默认包 `org.chromium.chrome`，Windows 需 x64 `chrome.7z`，这两个平台发布并登记内核后继续对应托管打包和安装验收。

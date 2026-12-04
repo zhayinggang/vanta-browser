@@ -56,6 +56,14 @@ vanta-diagnostics-*.zip
 
 # Local Chromium checkout and generated build output
 /vanta-chromium-build/
+Chromium.app/
+chrome.7z
+chromium.tar.gz
+chromium-*-arm64.tar.gz
+chromium-*-x64.tar.gz
+chromium-macos-arm64.json
+chromium-windows-x64.json
+chromium-android-arm64.json
 
 # Generated files
 __pycache__/

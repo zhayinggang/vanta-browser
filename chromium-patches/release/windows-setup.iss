@@ -1,15 +1,16 @@
 [Setup]
 AppId=com.vanta.desktop
-AppName=Vanta
+AppName=Vexel
 AppVersion={#VantaVersion}
-DefaultDirName={localappdata}\Programs\Vanta
+DefaultDirName={localappdata}\Programs\Vexel
 DisableProgramGroupPage=yes
 SetupMutex=com.vanta.desktop.setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 PrivilegesRequired=lowest
-UninstallDisplayIcon={app}\Vanta.exe
+SetupIconFile={#VexelIcon}
+UninstallDisplayIcon={app}\resources\app\assets\vexel-console.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -18,7 +19,7 @@ WizardStyle=modern
 Source: "{#VantaAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Vanta"; Filename: "{app}\Vanta.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Vexel"; Filename: "{app}\Vexel.exe"; WorkingDir: "{app}"; IconFilename: "{app}\resources\app\assets\vexel-console.ico"
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);

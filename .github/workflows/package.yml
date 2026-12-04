@@ -1,9 +1,16 @@
-name: Package Vanta
+name: Package Vexel
 
 on:
   push:
     tags:
       - '**'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Package all registered kernels or one platform
+        type: choice
+        default: all
+        options: [all, windows, macos, android]
 
 permissions:
   contents: read
@@ -13,43 +20,82 @@ defaults:
     shell: bash
 
 jobs:
+  select-kernels:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.catalog.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned kernel catalog
+        id: catalog
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          matrix=$(python3 chromium-patches/release/kernel_release.py matrix --platform "$PLATFORM")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
   package:
-    if: github.event.created && !github.event.deleted
-    name: ${{ matrix.artifact }}
-    runs-on: [self-hosted, vanta-release, '${{ matrix.os }}', '${{ matrix.arch }}']
-    timeout-minutes: 1440
-    env:
-      PYTHON: ${{ matrix.platform == 'windows' && 'python' || 'python3' }}
+    needs: select-kernels
+    name: Package ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            os: Windows
-            arch: X64
-            artifact: vanta-windows-x64
-          - platform: macos
-            os: macOS
-            arch: ARM64
-            artifact: vanta-macos-arm64
-          - platform: android
-            os: Linux
-            arch: X64
-            artifact: vanta-android-arm64
+      matrix: ${{ fromJSON(needs.select-kernels.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Check Inno Setup on Windows
-        if: matrix.platform == 'windows'
-        run: command -v ISCC.exe
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
 
-      - name: Build pinned Chromium
+      - name: Download and verify the published Chromium kernel
         env:
-          DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
-        run: '"$PYTHON" chromium-patches/release/build.py ${{ matrix.platform }}'
+          PLATFORM: ${{ matrix.platform }}
+          KERNEL_NAME: ${{ matrix.kernel }}
+          KERNEL_RELEASE_URL: ${{ matrix.release_url }}
+          KERNEL_SHA256: ${{ matrix.sha256 }}
+        run: |
+          bundle="$RUNNER_TEMP/vanta-kernel"
+          mkdir "$bundle"
+          curl -fsSL --retry 3 -o "$bundle/chromium.tar.gz" "$KERNEL_RELEASE_URL/$KERNEL_NAME.tar.gz"
+          curl -fsSL --retry 3 -o "$bundle/manifest.json" "$KERNEL_RELEASE_URL/$KERNEL_NAME.json"
+          python chromium-patches/release/kernel_artifact.py unpack "$PLATFORM" \
+            --chromium-out "$RUNNER_TEMP/vanta-chromium" --bundle "$bundle" --expected-sha256 "$KERNEL_SHA256"
+          rm -- "$bundle/chromium.tar.gz"
+
+      - uses: actions/setup-node@v6
+        if: matrix.platform != 'android'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Set up pnpm
+        if: matrix.platform != 'android'
+        run: npm install --global "$(node -p 'require("./desktop/package.json").packageManager')"
+
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Locate Inno Setup on Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
+            if (-not (Test-Path (Join-Path $inno 'ISCC.exe'))) {
+              throw 'The Windows runner image does not include Inno Setup 6.'
+            }
+            $inno >> $env:GITHUB_PATH
+          }
 
       - name: Build and package the desktop app
         if: matrix.platform != 'android'
@@ -57,15 +103,32 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '13.0'
         run: |
           pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop typecheck
+          pnpm --dir desktop test
           pnpm --dir desktop build
           cargo build --locked --release --manifest-path desktop/daemon/Cargo.toml --target-dir desktop/daemon/target
-          "$PYTHON" chromium-patches/release/package_desktop.py ${{ matrix.platform }}
+          python chromium-patches/release/package_desktop.py ${{ matrix.platform }} \
+            --chromium-out "$RUNNER_TEMP/vanta-chromium"
+
+      - name: Set up Android build tools
+        if: matrix.platform == 'android'
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          rustup target add aarch64-linux-android
+          printf 'JAVA_HOME=%s\nANDROID_NDK_HOME=%s\n' "$JAVA_HOME" \
+            "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
 
       - name: Build the Android SDK
         if: matrix.platform == 'android'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/core-sdk/target
         run: sh core-sdk/scripts/package-mobile.sh --android-only
+
+      - name: Test the Android host
+        if: matrix.platform == 'android'
+        run: mobile/android/gradlew -p mobile/android :app:testDebugUnitTest --no-daemon
 
       - name: Package and verify signed Android builds
         if: matrix.platform == 'android'
@@ -75,7 +138,7 @@ jobs:
           VANTA_ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.VANTA_ANDROID_RELEASE_KEY_ALIAS }}
           VANTA_ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.VANTA_ANDROID_RELEASE_STORE_PASSWORD }}
           VANTA_ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.VANTA_ANDROID_RELEASE_KEY_PASSWORD }}
-        run: bash mobile/android/package-release.sh
+        run: bash mobile/android/package-release.sh "$RUNNER_TEMP/vanta-chromium/apks/ChromePublic.apk"
 
       - uses: actions/upload-artifact@v6
         with:

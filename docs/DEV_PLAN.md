@@ -255,9 +255,9 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 - [/] **T-408 Git 标签触发三端打包**
   - 前置依赖　T-401、T-505
-  - 涉及文件　`.github/workflows/package.yml`、`chromium-patches/release/{build.py,package_desktop.py,windows-setup.iss}`、`core-sdk/scripts/package-mobile.sh`、`mobile/android/package-release.sh`
-  - 验收标准　推送新标签后构建 Windows x64、macOS arm64 和 Android arm64。Windows 产出 EXE 安装包与免安装 ZIP，macOS 产出 DMG 与 ZIP。所有桌面包均含 Electron、Daemon 和定制 Chromium。Android 产出同签宿主与 Chromium APK，以及宿主 AAB。三端产物可从该标签的 Actions 运行下载。
-  - 自动验证　`actionlint .github/workflows/package.yml`、`make test-patches`、`make test-desktop`，并在三个发布 runner 上验证首次标签构建与产物。
+  - 涉及文件　`.github/workflows/package.yml`、`chromium-patches/release/{build.py,kernel_artifact.py,kernel_release.py,kernel-releases.json,package_desktop.py,windows-setup.iss}`、`core-sdk/scripts/package-mobile.sh`、`mobile/android/package-release.sh`
+  - 验收标准　使用指定 Release 标签的内核运行时，校验输入指纹和归档摘要后打包。已登记平台可独立打包。Windows 产出 EXE 与 ZIP，macOS 产出 DMG 与 ZIP，桌面包均含 Electron、Daemon 和定制 Chromium。Android 产出同签宿主与 Chromium APK，以及宿主 AAB。三端最终产物可从应用仓库的 Actions 运行下载。
+  - 自动验证　`actionlint .github/workflows/package.yml`、`make test-patches`、`make test-desktop`，并通过首个标签或手动运行验证跨仓库下载校验及 GitHub 托管打包。
 
 ## Phase 5 · Android 移动端
 

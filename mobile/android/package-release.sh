@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if (( $# > 1 )); then
+    echo "Usage: $0 [path-to-Chromium-APK]" >&2
+    exit 2
+fi
+chromium_apk="${1:-${CHROMIUM_SRC:?Set CHROMIUM_SRC or pass the Chromium APK path}/out/vanta-release/apks/ChromePublic.apk}"
+[[ "$chromium_apk" = /* ]] || chromium_apk="$PWD/$chromium_apk"
 cd "$(dirname "$0")/../.."
 
-: "${CHROMIUM_SRC:?Set CHROMIUM_SRC to the Chromium src directory}"
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
 : "${VANTA_ANDROID_RELEASE_KEYSTORE_BASE64:?Configure the Android release keystore secret}"
 : "${VANTA_ANDROID_RELEASE_KEY_ALIAS:?Configure the Android release key alias secret}"
 : "${VANTA_ANDROID_RELEASE_STORE_PASSWORD:?Configure the Android release store password secret}"
 : "${VANTA_ANDROID_RELEASE_KEY_PASSWORD:?Configure the Android release key password secret}"
 
-chromium_apk="$CHROMIUM_SRC/out/vanta-release/apks/ChromePublic.apk"
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
 test -s "$chromium_apk"
 test -x "$build_tools/zipalign"

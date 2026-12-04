@@ -27,19 +27,20 @@ pnpm dev
 
 ## Git 标签打包
 
-`Package Vanta` 在推送新 Git 标签时打包。将工作流提交到要打标签的版本，再运行 `git tag v0.1.0` 和 `git push origin v0.1.0`。构建成功后在 GitHub 的 **Actions → Package Vanta → 对应标签运行 → Artifacts** 下载。
+`Package Vexel` 在推送新 Git 标签时打包，也可以在 **Actions → Package Vexel → Run workflow** 选择平台手动运行。构建成功后在对应运行的 **Artifacts** 下载安装包。
 
 | 平台 | 包和启动方式 |
 | --- | --- |
-| Windows x64 | 运行 `vanta-windows-x64-setup.exe`，安装后从开始菜单打开 Vanta。免安装版可解压 `vanta-windows-x64.zip`，双击 `Start Vanta.cmd`。两个包均含管理端、Daemon 和定制 Chromium。 |
-| macOS arm64 | 打开 `vanta-macos-arm64.dmg`，把 `Vanta.app` 拖入「应用程序」。也可解压 `vanta-macos-arm64.zip`。应用内含管理端、Daemon 和定制 Chromium。 |
+| Windows x64 | 运行 `vanta-windows-x64-setup.exe`，安装后从开始菜单打开 Vexel。免安装版可解压 `vanta-windows-x64.zip`，双击 `Start Vexel.cmd`。两个包均含管理端、Daemon 和定制 Chromium。 |
+| macOS arm64 | 打开 `vanta-macos-arm64.dmg`，把 `Vexel.app` 拖入「应用程序」。也可解压 `vanta-macos-arm64.zip`。应用内含管理端、Daemon 和定制 Chromium。 |
 | Android arm64 | 安装 `vanta-android-arm64.apk` 和同签的 `vanta-chromium-arm64.apk`。`vanta-android-arm64.aab` 用于分发宿主管理端。 |
 
-工作流使用自托管 runner。为 Windows x64、macOS arm64、Linux x64 各注册一台并加上 `vanta-release` 标签。每台 runner 的 `CHROMIUM_SRC` 指向 Vanta 工作区外的独立 Chromium `src` 目录，按[内核构建指南](docs/design/chromium-patch-guide.md#同步应用和升级)同步到项目固定提交并完成构建依赖安装。保留 `src/out/vanta-release` 可用于增量编译。更新固定提交时，同步各 runner 的源码和依赖。
+应用打包直接使用 [vanta-kernels Releases](https://github.com/zhayinggang/vanta-kernels/releases) 的内核。发布目录 [`kernel-releases.json`](chromium-patches/release/kernel-releases.json) 为每个平台锁定 Release 标签、归档 SHA-256 和内核输入指纹。首个 Release 已登记 macOS arm64。推送标签或选择 `all` 时，GitHub 托管 runner 下载已登记平台的附件，校验平台、Chromium 固定提交与摘要，再运行桌面协议测试或 Android JVM 测试并生成安装包。
 
-- 所有 runner 需要 Python 3、Git 和 PATH 中的 `depot_tools` 工具。桌面 runner 还需要仓库要求的 Node.js、pnpm、Rust 与原生工具链。Windows 使用 Git Bash、Visual Studio 和 Windows SDK。安装 Inno Setup 6.3 或更高版本，并将 `ISCC.exe` 加入 Windows runner 的 PATH。
-- Linux runner 的 `.gclient` 配置 `target_os = ['android']`。安装 JDK 17、Android SDK 36 和 Build Tools 36.0.0，设置 `ANDROID_HOME`、`ANDROID_NDK_HOME`，并执行 `rustup target add aarch64-linux-android`。
-- 在 GitHub Actions Secrets 中配置 `VANTA_ANDROID_RELEASE_KEYSTORE_BASE64`（发布 keystore 的 Base64 内容）、`VANTA_ANDROID_RELEASE_KEY_ALIAS`、`VANTA_ANDROID_RELEASE_STORE_PASSWORD` 和 `VANTA_ANDROID_RELEASE_KEY_PASSWORD`。Android 宿主 `versionCode` 取该工作流运行编号，覆盖升级需沿用同一个签名证书。
+- 内核更新时，在对应原生环境按[内核构建指南](docs/design/chromium-patch-guide.md#同步应用和升级)准备固定源码，运行 `python3 chromium-patches/release/build.py <平台> --src <Chromium-src>`。可沿用 `src/out/vanta-release` 进行增量编译。用 `python3 chromium-patches/release/kernel_artifact.py pack <平台> --chromium-out <内核输出目录> --bundle .local/kernels/<新目录>` 在 Git 忽略的目录生成运行时归档和 JSON 清单。公开上传前检查归档内容和编译路径，排除签名密钥、用户数据和调试日志。
+- 把 `chromium.tar.gz` 和 `manifest.json` 作为新标签的 Release 附件上传，文件名分别用 `chromium-<平台>-<架构>.tar.gz` 和 `chromium-<平台>-<架构>.json`。平台和架构分别为 `windows-x64`、`macos-arm64`、`android-arm64`。把标签和归档 SHA-256 写入发布目录，并用 `python3 chromium-patches/release/kernel_release.py inputs <平台>` 取得核对后的输入指纹。采用新标签更新内核附件，应用和 SDK 自身的改动可沿用原有内核。
+- 托管打包任务配置 Python、Node.js、pnpm 和 Rust，在 Windows 上使用镜像中的 Inno Setup，在 Linux 上配置 JDK 17、Android SDK、Build Tools 和 NDK。若仓库限制可用 Actions，允许该工作流引用的 `actions/checkout`、`actions/setup-python`、`actions/setup-node` 和 `actions/upload-artifact`。
+- 在 GitHub Actions 仓库 Secrets 中配置 `VANTA_ANDROID_RELEASE_KEYSTORE_BASE64`（发布 keystore 的 Base64 内容）、`VANTA_ANDROID_RELEASE_KEY_ALIAS`、`VANTA_ANDROID_RELEASE_STORE_PASSWORD` 和 `VANTA_ANDROID_RELEASE_KEY_PASSWORD`。只有托管 Linux 签名步骤读取这些值。Android 宿主 `versionCode` 取该工作流运行编号，覆盖升级需沿用同一个签名证书。
 
 Windows、macOS 产物用于试用，Windows 正式代码签名和 macOS Developer ID 签名、公证见 [T-406](docs/DEV_PLAN.md#phase-4--桌面-chromium-patch-队列)。
 

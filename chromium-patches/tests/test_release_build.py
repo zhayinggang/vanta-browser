@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 PATCH_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PATCH_ROOT / "release"))
-from build import git, patched_checkout
+from build import brand_overlay, git, patched_checkout
 from apply import apply
 
 
@@ -35,6 +35,26 @@ class PatchedCheckoutTest(unittest.TestCase):
                 self.assertTrue(self.added.is_file())
                 raise RuntimeError("build failed")
         self.assertFalse(self.added.exists())
+        self.assertEqual(git(self.src, "status", "--porcelain"), b"")
+
+    def test_restores_icons_when_overlay_fails_partway(self):
+        brand = self.src.parent / "brand"
+        brand.mkdir()
+        (brand / "replacement.png").write_bytes(b"new icon")
+        icons = (
+            ("replacement.png", "LICENSE"),
+            ("replacement.png", "components/embedder_support/BUILD.gn"),
+        )
+
+        def copy_icon(source, destination):
+            destination.write_bytes(source.read_bytes())
+            if destination.name == "BUILD.gn":
+                raise OSError("icon copy failed")
+
+        with patch.multiple("build", BRAND_DIR=brand, BRAND_ICONS=icons):
+            with patch("build.shutil.copy2", side_effect=copy_icon):
+                with self.assertRaisesRegex(OSError, "icon copy failed"), brand_overlay(self.src):
+                    self.fail("The build must not start after an incomplete icon overlay")
         self.assertEqual(git(self.src, "status", "--porcelain"), b"")
 
     def test_retries_with_exact_staged_patches(self):

@@ -27,7 +27,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-start "" "%~dp0Vanta.exe"
+start "" "%~dp0Vexel.exe"
 """
 
 
@@ -41,6 +41,8 @@ def copy_app(resources, daemon_name):
     app.mkdir()
     for directory in ("dist", "dist-electron"):
         shutil.copytree(DESKTOP / directory, app / directory)
+    if (DESKTOP / "assets").is_dir():
+        shutil.copytree(DESKTOP / "assets", app / "assets")
     for entry in ("dist/index.html", "dist-electron/main.js", "dist-electron/preload.js"):
         if not (app / entry).is_file():
             raise ValueError(f"Missing Electron entry point: {entry}")
@@ -53,9 +55,9 @@ def package_windows(stage, chromium, archive):
     if not compiler:
         raise ValueError("Install Inno Setup 6.3 or later and add ISCC.exe to PATH")
 
-    app = stage / "Vanta"
+    app = stage / "Vexel"
     shutil.copytree(ELECTRON, app)
-    (app / "electron.exe").rename(app / "Vanta.exe")
+    (app / "electron.exe").rename(app / "Vexel.exe")
     resources = app / "resources"
     copy_app(resources, "vanta-daemon.exe")
 
@@ -69,40 +71,56 @@ def package_windows(stage, chromium, archive):
         if not any(kernel.glob(f"*/{entry}")):
             raise ValueError(f"Chromium archive is missing {entry}")
 
-    (app / "Start Vanta.cmd").write_bytes(WINDOWS_LAUNCHER.replace("\n", "\r\n").encode("ascii"))
+    (app / "Start Vexel.cmd").write_bytes(WINDOWS_LAUNCHER.replace("\n", "\r\n").encode("ascii"))
     shutil.make_archive(str(archive.with_suffix("")), "zip", stage, app.name)
     installer = archive.with_name(f"{archive.stem}-setup.exe")
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
+    setup_icon = DESKTOP / "assets/vexel-console.ico"
     run(compiler, "/Qp", f"/O{stage}", f"/F{installer.stem}", f"/DVantaAppDir={app}",
-        f"/DVantaVersion={version}", Path(__file__).with_name("windows-setup.iss"))
+        f"/DVantaVersion={version}", f"/DVexelIcon={setup_icon}",
+        Path(__file__).with_name("windows-setup.iss"))
     return archive, installer
 
 
 def package_macos(stage, chromium, archive):
     image_contents = stage / "image"
     image_contents.mkdir()
-    app = image_contents / "Vanta.app"
+    app = image_contents / "Vexel.app"
     run("ditto", ELECTRON / "Electron.app", app)
     contents = app / "Contents"
     resources = contents / "Resources"
     copy_app(resources, "vanta-daemon")
     for notice in ("LICENSE", "LICENSES.chromium.html"):
         shutil.copy2(ELECTRON / notice, resources / notice)
+    console_icns = DESKTOP / "assets/vexel-console.icns"
+    if console_icns.is_file():
+        shutil.copy2(console_icns, resources / "vexel-console.icns")
 
     plist = contents / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
-    (contents / "MacOS" / info["CFBundleExecutable"]).rename(contents / "MacOS/Vanta")
+    (contents / "MacOS" / info["CFBundleExecutable"]).rename(contents / "MacOS/Vexel")
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
-    info.update(CFBundleExecutable="Vanta", CFBundleName="Vanta", CFBundleDisplayName="Vanta",
+    info.update(CFBundleExecutable="Vexel", CFBundleName="Vexel", CFBundleDisplayName="Vexel",
                 CFBundleIdentifier="com.vanta.desktop", CFBundleShortVersionString=version,
                 CFBundleVersion=version)
+    if console_icns.is_file():
+        info["CFBundleIconFile"] = "vexel-console.icns"
     plist.write_bytes(plistlib.dumps(info))
 
     kernel = resources / "kernel/Chromium.app"
     kernel.parent.mkdir()
     run("ditto", chromium / "Chromium.app", kernel)
+    browser_icns = ROOT / "chromium-patches/brand/app.icns"
+    if browser_icns.is_file() and (kernel / "Contents/Resources").is_dir():
+        shutil.copy2(browser_icns, kernel / "Contents/Resources/app.icns")
+    kernel_plist = kernel / "Contents/Info.plist"
+    if kernel_plist.is_file():
+        kinfo = plistlib.loads(kernel_plist.read_bytes())
+        kinfo["CFBundleDisplayName"] = "Vexel Browser"
+        kinfo["CFBundleName"] = "Vexel Browser"
+        kernel_plist.write_bytes(plistlib.dumps(kinfo))
     inspect_mac(kernel, [ARCH["macos"]])
-    for binary in (contents / "MacOS/Vanta", resources / "vanta-daemon"):
+    for binary in (contents / "MacOS/Vexel", resources / "vanta-daemon"):
         run("xcrun", "lipo", "-verify_arch", ARCH["macos"], binary)
     for bundle in (kernel, app):
         run("codesign", "--force", "--deep", "--sign", "-", "--preserve-metadata=entitlements", bundle)
@@ -111,7 +129,7 @@ def package_macos(stage, chromium, archive):
 
     (image_contents / "Applications").symlink_to("/Applications")
     disk_image = archive.with_suffix(".dmg")
-    run("hdiutil", "create", "-volname", "Vanta", "-srcfolder", image_contents,
+    run("hdiutil", "create", "-volname", "Vexel", "-srcfolder", image_contents,
         "-fs", "HFS+", "-format", "UDZO", disk_image)
     run("hdiutil", "verify", "-quiet", disk_image)
     return archive, disk_image

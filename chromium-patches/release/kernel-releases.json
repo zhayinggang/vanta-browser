@@ -1,0 +1,10 @@
+{
+  "repository": "zhayinggang/vanta-kernels",
+  "kernels": {
+    "macos": {
+      "tag": "kernel-159.0.8154.34-r1",
+      "sha256": "b67fbb40285128399bdc9e676e5ece2d1950a76cf75b2141f2128724b7052d32",
+      "inputs_sha256": "9d1adfcfe5f8a97c699d9ffec3a77abd2b99dea15c248a887795ebaf14bfeda2"
+    }
+  }
+}

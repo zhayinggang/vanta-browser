@@ -16,6 +16,18 @@ from apply import QUEUE, git, patches, queue_diff, require_clean_root, require_p
 
 
 OUT = "out/vanta-release"
+BRAND_DIR = PATCH_ROOT / "brand"
+BRAND_ICONS = (
+    ("app.icns", "chrome/app/theme/chromium/mac/app.icns"),
+    ("chromium.ico", "chrome/app/theme/chromium/win/chromium.ico"),
+    ("product_logo_16.png", "chrome/app/theme/chromium/product_logo_16.png"),
+    ("product_logo_24.png", "chrome/app/theme/chromium/product_logo_24.png"),
+    ("product_logo_32.png", "chrome/app/theme/chromium/product_logo_32.png"),
+    ("product_logo_48.png", "chrome/app/theme/chromium/product_logo_48.png"),
+    ("product_logo_64.png", "chrome/app/theme/chromium/product_logo_64.png"),
+    ("product_logo_128.png", "chrome/app/theme/chromium/product_logo_128.png"),
+    ("product_logo_256.png", "chrome/app/theme/chromium/product_logo_256.png"),
+)
 TARGETS = {
     "windows": ("win32", "mini_installer", "chrome.7z"),
     "macos": ("darwin", "chrome", "Chromium.app/Contents/MacOS/Chromium"),
@@ -46,6 +58,22 @@ def patched_checkout(src):
         git(src, "apply", "--reverse", "--index", "-", data=diff)
 
 
+@contextmanager
+def brand_overlay(src):
+    touched = []
+    try:
+        for asset_name, rel_dst in BRAND_ICONS:
+            asset = BRAND_DIR / asset_name
+            dst = src / rel_dst
+            if asset.is_file() and dst.is_file():
+                touched.append(rel_dst)
+                shutil.copy2(asset, dst)
+        yield
+    finally:
+        if touched:
+            git(src, "checkout", "--", *touched)
+
+
 def build(src, platform):
     native_host, target, output = TARGETS[platform]
     if sys.platform != native_host:
@@ -56,7 +84,7 @@ def build(src, platform):
     if not gn or not autoninja:
         raise ValueError("Add depot_tools (gn and autoninja) to the runner PATH")
 
-    with patched_checkout(src):
+    with patched_checkout(src), brand_overlay(src):
         out = src / OUT
         out.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PATCH_ROOT / "gn" / platform / "args.gn", out / "args.gn")
