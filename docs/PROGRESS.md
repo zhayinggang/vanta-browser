@@ -1265,5 +1265,6 @@ T-408 保持 `[/]`。在已将 Inno Setup 6.3 或更高版本的 `ISCC.exe` 加�
 | 使用归档往返后的内核复跑私库 CRX 执行与 Crashpad | 原生 MV3、真实上传与 SDK 暂存、账号隔离、Crashpad 与诊断 ZIP 脱敏均通过。 |
 | `package_desktop.py macos`、`unzip -tq`、`hdiutil verify` | 用公开 Release 下载的内核在本机生成了 DMG 和 ZIP，两者校验通过。 |
 | 首次 macOS `workflow_dispatch` 与干净目录复核 | GitHub 托管 runner 成功下载并校验内核。首轮测试在生成 `dist-electron` 前执行而失败。把桌面构建移到测试前，并在打包前运行 `pnpm exec install-electron` 下载锁定的 Electron。用干净源码目录复跑安装、类型检查、构建、3 项测试和 Electron ARM64 运行时校验，均通过。[首次运行](https://github.com/zhayinggang/vanta-browser/actions/runs/47329541342) · [Electron 安装说明](https://www.electronjs.org/docs/latest/tutorial/installation) |
+| 第二次 macOS `workflow_dispatch` | 桌面构建和协议测试、Rust release 编译、内核结构校验通过。Xcode 16.4 要求将 `lipo` 输入文件放在 `-verify_arch` 前，已调整参数顺序并在本机实测 Electron 和 Daemon 的 arm64 校验。[第二次运行](https://github.com/zhayinggang/vanta-browser/actions/runs/47330308763) |
 
 T-408 保持 `[/]`。接下来先验收 macOS 托管打包。Android 需包含新版私库 CRX 的默认包 `org.chromium.chrome`，Windows 需 x64 `chrome.7z`，这两个平台发布并登记内核后继续对应托管打包和安装验收。

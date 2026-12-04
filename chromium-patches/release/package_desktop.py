@@ -121,7 +121,7 @@ def package_macos(stage, chromium, archive):
         kernel_plist.write_bytes(plistlib.dumps(kinfo))
     inspect_mac(kernel, [ARCH["macos"]])
     for binary in (contents / "MacOS/Vexel", resources / "vanta-daemon"):
-        run("xcrun", "lipo", "-verify_arch", ARCH["macos"], binary)
+        run("xcrun", "lipo", binary, "-verify_arch", ARCH["macos"])
     for bundle in (kernel, app):
         run("codesign", "--force", "--deep", "--sign", "-", "--preserve-metadata=entitlements", bundle)
         run("codesign", "--verify", "--deep", "--strict", bundle)
