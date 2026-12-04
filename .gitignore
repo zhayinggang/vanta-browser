@@ -67,6 +67,7 @@ chromium-android-arm64.json
 
 # Generated files
 __pycache__/
+.pnpm-store/
 *.pyc
 *.obj
 *.apk
