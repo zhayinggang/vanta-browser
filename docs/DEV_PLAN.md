@@ -201,12 +201,12 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 ## Phase 4 · 桌面 Chromium Patch 队列
 
-- [/] **T-401 固定稳定内核与自建登录接线**
+- [x] **T-401 固定稳定内核与自建登录接线**
   - 前置依赖　T-005、T-301
   - 涉及文件　`chromium-patches/upstream-revision`、`chromium-patches/patches/auth_strip/series`、`chromium-patches/tests/desktop_build.py`
   - 验收标准　Windows 与 macOS 的 x64/arm64 编译。头像、首次引导、设置和 chrome://account 接入自建登录，Google 浏览器级自动探测已剥离。
   - 自动验证　`python3 -m unittest discover -s chromium-patches/tests -v`。在原生 macOS 和 Windows 的完整固定版本 checkout 分别执行 `python3 chromium-patches/tests/desktop_build.py --suite account --src /path/to/src`。
-  - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。Windows x64 完整编译（56,074 步、6h33m34s）产出 159.0.8154.34，必需三项 `custom` 真机测试 3/3 通过，冷启动 681 / 833 ms；`profile_matrix.py` 已推进至双浏览器指纹与隔离维度通过，WebRTC 直连正控受本机安全软件对未签名内核的 UDP 拦截阻塞，恢复条件见 `docs/PROGRESS.md`。时区指纹为 macOS-only 产品缺口。macOS x64、Windows arm64 原生构建与验收待办。
+  - 当前进展　10 个固定版本上游文件和四个补丁预检通过。仓库外的 macOS arm64 GN、完整 `chrome` 目标和三项 `custom` 真机测试通过。首次引导、账号 URL、设置页及实际点击原生头像均向 Electron 发出 `onOpenAccount`。已验证双环境代理鉴权、进程回收和启动网络观测。两次新环境启动耗时 461 / 521 ms，首版产物首次打开曾耗时 6,646 ms。Windows x64 完整编译（56,074 步、6h33m34s）产出 159.0.8154.34，必需三项 `custom` 真机测试 3/3 通过，冷启动 681 / 833 ms；`profile_matrix.py` 已推进至双浏览器指纹与隔离维度通过，WebRTC 直连正控受本机安全软件对未签名内核的 UDP 拦截阻塞，恢复条件见 `docs/PROGRESS.md`。时区指纹 macOS-only 缺口已由 2026-12-04 的 0022 v2 增量重编闭环：握手帧三种指纹（none/UTC/America-Toronto）实测存活且 Intl 正确。按用户指定交付范围（macOS arm64 + Windows x64）标记完成，macOS x64 与 Windows arm64 不在本轮范围。
   - 2026-12-02 产物　`src/out/vanta-macos-arm64/Chromium.app`（相对于 Chromium checkout），Info.plist 版本 `159.0.8154.34`，可执行文件为 Mach-O arm64。
   - 2026-12-03 产物　`C:\vanta-build\src\out\vanta-windows-x64\chrome.exe`（仓库外独立构建目录），ProductVersion `159.0.8154.34`，PE x64。
 
@@ -215,15 +215,15 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 涉及文件　`chromium-patches/patches/fingerprint_engine/series`、`chromium-patches/tests/profile_matrix.py`、`desktop/daemon/src/profiles.rs`、`desktop/electron/{contracts,protocol}.ts`
   - 验收标准　按 PRD §3.2 和 ADD §3.2 核验全部维度、真实设备模板与移动/桌面一致性，覆盖网络、Worker、媒体和跨环境零共享。
   - 自动验证　`python3 -u chromium-patches/tests/profile_matrix.py --browser <Chromium 可执行文件>`
-  - 当前进展　macOS arm64 在原热构建树完成增量编译，两真实环境的 `profile_matrix.py` 通过语言、时区、主文档/iframe/专用 Worker 与 HTTP 的 UA 和 Client Hints 一致性、Local Font Access 与 CSS `local()` 白名单、WebRTC 代理 TCP TURN 与硬禁用、存储和媒体盐值隔离。字体测试覆盖同一字段限制主文档、跨来源 iframe 与专用 Worker，验证全名、PostScript 名、空名单和 CSS 来源回退。T-401 三项常规真机回归通过。
-  - 运行时契约　`ProfilePreferences.schema_version` 仍为 `1`，可选 `user_agent`、`font_families` 和 `webrtc_policy` 保持现有格式。`font_families` 同时约束 CSS `local()` 与有站点权限的字体枚举，保存后重启生效。七维余项和验收边界见 `docs/PROGRESS.md`。T-401 其他架构仍待验收，本任务保持 `[/]`。
+  - 当前进展　macOS arm64 在原热构建树完成增量编译，两真实环境的 `profile_matrix.py` 通过语言、时区、主文档/iframe/专用 Worker 与 HTTP 的 UA 和 Client Hints 一致性、Local Font Access 与 CSS `local()` 白名单、WebRTC 代理 TCP TURN 与硬禁用、存储和媒体盐值隔离。字体测试覆盖同一字段限制主文档、跨来源 iframe 与专用 Worker，验证全名、PostScript 名、空名单和 CSS 来源回退。T-401 三项常规真机回归通过。Windows x64 侧 0022 v2 重编产物已实测：daemon 协议握手三种指纹（none/UTC/America-Toronto）存活且 Intl 正确，`unittest discover -s chromium-patches/tests` 13/13，新内核上书签桥回归全通过（收敛 1.429 秒）。`profile_matrix.py` 已按 macOS 语义注入 fixture 扩展（`--load-extension`，不带调试端口以避免 `navigator.webdriver` 翻真），本机仍止步 WebRTC 直连正控（9.7 秒 exit 1）；已排除防火墙因素（三配置文件均默认出站允许、无 chrome 相关阻断规则），确认为腾讯电脑管家系统防护对未签名内核的出站 UDP 拦截（TAONETFLOW WFP 出站 callout）。2026-12-04 在本机穷尽放行尝试均失败：文件信任区、证书入受信任根并 Authenticode 有效、提权停服务（1052/永久 STOP_PENDING）、提权 taskkill（拒绝访问）、置 Disabled 重启（开机自愈恢复）均无效；带网络的安全模式验证导致本机死机，已由用户改回正常启动并核实 BCD 干净。本机已不可安全放行，恢复条件改为在无该软件的 Windows 机器补跑，详见 `docs/PROGRESS.md`。
+  - 运行时契约　`ProfilePreferences.schema_version` 仍为 `1`，可选 `user_agent`、`font_families` 和 `webrtc_policy` 保持现有格式。`font_families` 同时约束 CSS `local()` 与有站点权限的字体枚举，保存后重启生效。七维余项和验收边界见 `docs/PROGRESS.md`。Windows x64 矩阵正控待 UDP 放行后补跑，本任务保持 `[/]`。
 
-- [/] **T-403 挂接书签观察者与远程应用**
+- [x] **T-403 挂接书签观察者与远程应用**
   - 前置依赖　T-401、T-203
   - 涉及文件　`chromium-patches/patches/bookmark_sync/series`、`chromium-patches/tests/bookmark_bridge.py`、`desktop/daemon/src/bookmarks.rs`
   - 验收标准　两永久根、guard、批量编辑、快捷键、头像四态均真实接通。5,000 节点跨设备在线收敛 ≤2 秒。
   - 自动验证　`python3 chromium-patches/tests/bookmark_bridge.py --nodes 5000`
-  - 当前进展　macOS arm64 热构建和完整真机矩阵通过。以 release Daemon 测得 5,000 节点树上的编辑、移动和批量删除跨双设备收敛用时 1.246 秒。两根映射、远端及本地扇出防回环、默认书签栏、Cmd+Shift+B、四态徽标及原生点击重试均通过。macOS x64 和 Windows x64/arm64 原生验收待构建机执行，保持 `[/]`。
+  - 当前进展　macOS arm64 热构建与完整真机矩阵通过，5,000 节点跨双设备收敛 1.246 秒。Windows x64 于 2026-12-04 以 release Daemon 真机全量通过（exit 0）：双永久根映射、guard 防回环、批量编辑/移动/分组删除在线收敛 1.634 秒、Ctrl+Shift+B 切两次净效果、头像四态徽标经原生 AX 树实测、原生点击重试与离线重放。Windows 的 bootstrap 校验要求子进程自身 PID，shell wrapper 不可用，测试参数改由 daemon 仅 Custom 模式生效的 `VANTA_TEST_BROWSER_ARGS` 钩子注入，未设置时行为不变；`--load-extension` 走 kCommandLine 加载，manifest key 派生 ID 即扩展页 ID。macOS x64 与 Windows arm64 按本轮交付范围不覆盖。
 
 - [/] **T-404 桌面 MV3 安装和回归**
   - 前置依赖　T-401、T-205

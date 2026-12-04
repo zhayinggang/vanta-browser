@@ -60,50 +60,21 @@ index 5851ef75ab..f618d4237f 100644
    return base::WrapUnique(icu::TimeZone::detectHostTimeZone());
  }
  
-diff --git a/vanta/fingerprint_engine/BUILD.gn b/vanta/fingerprint_engine/BUILD.gn
-index 2d900e278a..8410cd29b7 100644
---- a/vanta/fingerprint_engine/BUILD.gn
-+++ b/vanta/fingerprint_engine/BUILD.gn
-@@ -6,5 +6,6 @@ source_set("runtime") {
-   deps = [
-     "//base",
-     "//base/version_info",
-+    "//third_party/icu",
-   ]
- }
 diff --git a/vanta/fingerprint_engine/profile_preferences.cc b/vanta/fingerprint_engine/profile_preferences.cc
-index 5f5c501062..10330b1c0d 100644
+index 5f5c501062..0e18cc5fb4 100644
 --- a/vanta/fingerprint_engine/profile_preferences.cc
 +++ b/vanta/fingerprint_engine/profile_preferences.cc
-@@ -1,6 +1,7 @@
- #include "vanta/fingerprint_engine/profile_preferences.h"
- 
- #include <algorithm>
-+#include <memory>
- #include <optional>
- #include <string>
- #include <string_view>
-@@ -22,6 +23,11 @@
- #include "base/files/file_util.h"
- #endif
- 
-+#if BUILDFLAG(IS_WIN)
-+#include "third_party/icu/source/common/unicode/unistr.h"
-+#include "third_party/icu/source/i18n/unicode/timezone.h"
-+#endif
-+
- namespace vanta {
- namespace {
- 
-@@ -97,6 +103,30 @@ bool SetTimeZone(const std::string& zone) {
+@@ -97,6 +97,27 @@ bool SetTimeZone(const std::string& zone) {
    // Set the browser process's zone before ICU loads. The existing
    // TimeZoneMonitor Mojo interface informs V8 and workers of that zone.
    return base::Environment::Create()->SetVar("TZ", zone);
 +#elif BUILDFLAG(IS_WIN)
-+  // Windows ICU ignores TZ and reads the OS zone, so validate the profile
-+  // zone against the bundled IANA tzdata instead. The patched device
-+  // service advertises this id through the existing TimeZoneMonitor Mojo
-+  // broadcast, and every renderer installs it as its process ICU default.
++  // Windows ICU ignores TZ and reads the OS zone. At this point in browser
++  // startup the bundled tzdata is not queryable yet, so the profile zone is
++  // projected as a switch only after the same shape checks. The patched
++  // device service validates the identifier against the bundled IANA tzdata
++  // once ICU is ready and advertises it through the existing TimeZoneMonitor
++  // Mojo broadcast; an unresolvable id never pins a renderer.
 +  if (zone.size() > 64 || (zone != "UTC" && zone.find('/') == std::string::npos)) {
 +    return false;
 +  }
@@ -114,11 +85,6 @@ index 5f5c501062..10330b1c0d 100644
 +        })) {
 +      return false;
 +    }
-+  }
-+  std::unique_ptr<icu::TimeZone> tz(
-+      icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(zone)));
-+  if (*tz == icu::TimeZone::getUnknown()) {
-+    return false;
 +  }
 +  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII("vanta-timezone",
 +                                                            zone);

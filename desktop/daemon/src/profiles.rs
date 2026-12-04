@@ -433,6 +433,16 @@ impl Profiles {
                     })
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped());
+                // Windows cannot wrap the browser in a shell launcher like the
+                // macOS tests do: the bootstrap hello must carry the child's
+                // own pid, which a .cmd wrapper would break. The daemon appends
+                // the same test flags the macOS wrapper injects.
+                #[cfg(windows)]
+                if let Ok(extra) = std::env::var("VANTA_TEST_BROWSER_ARGS") {
+                    let values: Vec<String> = serde_json::from_str(&extra)
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                    cmd.args(values);
+                }
             }
         }
         #[cfg(windows)]

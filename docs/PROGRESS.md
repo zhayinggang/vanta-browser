@@ -994,3 +994,83 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 - 时区指纹 Windows 不可用（见上），属产品缺口，待后续在 ADD 中明确平台矩阵或补内核实现。
 - `desktop/daemon` 双 SID 并发用例仍受 T-301 既有环境约束，保持原状。
 - macOS x64 与 Windows arm64 未构建，T-401 保持 `[/]`。下一个可领取任务：T-402 在 Windows x64 的 `profile_matrix.py` 全维度验收（依赖上文 UDP 放行）或 T-401 其余架构编译。
+
+## 2026-12-04 · T-403 Windows x64 书签同步桥真机全量通过
+
+### 领取与决策
+
+- 承接 `[/]` T-403 的 Windows x64 原生验收。前端目录零改动，构建产物与临时目录不入库。
+- 关键决策一：macOS 的 sh wrapper 注入模式在 Windows 不可复制——bootstrap hello 必须等于 daemon 直接子进程 PID，`.cmd`/`.bat` 包装必然失配。改在 daemon Custom 模式增加 `VANTA_TEST_BROWSER_ARGS`（JSON 数组）最小钩子，由 daemon 把测试参数追加到子进程命令行，等价于 macOS wrapper 语义；未设置该环境变量时启动行为与原实现一致，默认产品路径零影响。
+- 关键决策二：首启前向 `Preferences` 与 `Secure Preferences` 播种 `extensions.settings` 的两条路线共三次实验均被 Chrome 159 运行后清空条目、书签 API 不可用（含内嵌 manifest、`active_version` 精确一致、1601 纪元 `install_time` 组合），不采用。改用 `--load-extension` 走 kCommandLine 加载：非 Chrome 品牌允许，且 manifest `key` 派生 ID 即扩展页 ID，driver_url 无 ID 失配问题。
+- 关键决策三：合成按键两处平台实测差异。Windows 上 CDP 加速器仅匹配 `rawKeyDown` 事件类型（`keyDown` 不触发，独立探针逐类型验证）；B 键 `nativeVirtualKeyCode` 在 Windows 为 66，非 macOS 的 11。另实测书签栏默认态在裸直启与 daemon 首启环境不一致（False 与 True 均出现），Windows 断言改为切两次验证净效果而非固定默认值。
+
+### 实测结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `python3 -u chromium-patches/tests/bookmark_bridge.py --nodes 5000 --browser C:\vanta-build\src\out\vanta-windows-x64\chrome.exe` | **exit 0，全项通过**（release Daemon + 当前 Windows 内核产物）。5,000 节点双原生 BookmarkModel 全量应用与两根映射正确；在线编辑、移动、分组删除跨双设备收敛 **1.634 秒**（阈值 2 秒）；Ctrl+Shift+B 净效果切换通过；头像 synced/syncing/offline/failed 四态徽标经 `chrome://accessibility` 原生树与 UI DevTools 实测；离线断连重放、故障树拒绝、原生点击重试、同设备双模型离线扇出且仅提交一次均通过。首轮运行仅 Ctrl+Shift+B 一项失败，按上条决策修复后复跑全通过。 |
+| `cd desktop/daemon && cargo build --release` | 通过，48 秒。 |
+| `cargo fmt --check`（desktop/daemon） | 通过，无 diff。 |
+| `cd desktop && pnpm typecheck && pnpm build && pnpm test`（`make test-desktop` 等价，原生 Git Bash 无 make） | 通过，exit 0。两份 tsconfig 类型检查、vite 生产构建（43 模块）与 `node --test` 3/3 全绿。 |
+
+### 遗留项与恢复条件
+
+- 本验收使用的 chrome.exe 为 2026-12-03 的 0022-v1 时区缺陷构建（书签桥补丁不受影响，测试指纹为 null 不触发缺陷）。0022 修正版增量重编进行中，完成后按新产物复跑书签桥与新加坡/多伦多时区矩阵，正式时区验收归 T-402 条目。
+- macOS x64 与 Windows arm64 原生验收不在本轮范围。T-404 的 `extensions_desktop.py` 仍为 darwin 门禁，其 Windows 化可用同一参数钩子，本轮未展开。
+- 下一个可领取任务：T-402 重编完成后的握手/单测/daemon 复现/`profile_matrix.py` 全链验证。
+
+## 2026-12-04 · T-402 Windows 链验证收口与试用包装配
+
+### 领取与决策
+
+- 承接 `[/]` T-401/T-402/T-403 的 Windows x64 收口。按用户指定交付范围（macOS arm64 + Windows x64），T-401 与 T-403 已勾选 `[x]`；T-402 的矩阵正控仍受本机拦截，保持 `[/]`。
+- `profile_matrix.py` Windows 分支改经 daemon 的 `VANTA_TEST_BROWSER_ARGS` 注入 fixture 扩展（仅 `--load-extension`，不带调试端口）。依据独立探针实测：`--remote-debugging-port` 会使 M159 自动开启 automation-controlled，`navigator.webdriver` 翻真且 `--disable-automation` 无效，端口注入会直接撞 webdriver 断言，与矩阵页无需 CDP 的结论一致。
+- 试用包关键发现两条：其一，内核运行时缺 `icudtl.dat` 时 chrome 会在 bootstrap hello 之后以 ICU 无效句柄退出（表现为 startProfile `invalid_argument`），补齐 `icudtl.dat`/`snapshot_blob.bin`/`v8_context_snapshot.bin` 修复；其二，Chrome 沙箱要求内核目录对"所有受限应用程序包"有读取执行权限，用户目录默认无该 ACE，直启同样被沙箱拦截，包内新增 `install.bat` 授予 `*S-1-15-2-1`/`*S-1-15-2-2` ACE 并在 README 说明。
+
+### 实测结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `python3 -u chromium-patches/tests/bookmark_bridge.py --nodes 5000 --browser C:\vanta-build\src\out\vanta-windows-x64\chrome.exe`（0022 v2 新内核，2026-12-04 03:36 产物） | **exit 0，全项通过**。5,000 节点在线编辑、移动、分组删除跨双设备收敛 **1.429 秒**（阈值 2 秒）。 |
+| `python3 -m unittest discover -s chromium-patches/tests -v`（先 `source /tmp/vcenv.sh` 提供 MSVC PATH） | **13/13，exit 0**。 |
+| `python3 -u chromium-patches/tests/profile_matrix.py --browser C:\vanta-build\src\out\vanta-windows-x64\chrome.exe --daemon desktop/daemon/target/release/vanta-daemon.exe`（fixture 扩展注入版） | **exit 1，9.7 秒**，止步 `missing direct positive control for STUN UDP, TURN UDP or TURN TCP`。双 daemon 启动与两环境指纹隔离阶段均正常。 |
+| 防火墙核查 `netsh advfirewall show allprofiles` + `Get-NetFirewallRule` 全量枚举 | 三个配置文件策略均 `BlockInbound,AllowOutbound`；无任何针对 chrome/vanta 的阻断规则。排除 Windows 防火墙因素，与 `rtcheck2.py` 实测（chrome.exe 对 loopback UDP 监听 0 发包、同端口 Python 控制包正常）共同指认腾讯电脑管家系统防护（SecurityCenter2 注册且启用）。 |
+| 试用包冒烟：`.local/releases/vanta-windows-x64-trial/resources/vanta-daemon.exe --parent-stdio`，不设 `VANTA_BROWSER_BIN` | **SMOKE_PASS**。默认 `<daemon 目录>/kernel/chrome.exe` 解析正确，startProfile running、readyMs 483、4 秒后进程存活且镜像路径在包内，stopProfile 干净。 |
+| `Vanta.exe`（Electron 358M dist 重命名）直启 | daemon 由包内 `resources/vanta-daemon.exe` 拉起，`taskkill /T` 后无残留。 |
+
+### 产物与脱敏
+
+- 试用 ZIP（不入库，`.local/` 于 `.gitignore:3` 忽略）：`.local/releases/vanta-windows-x64-trial.zip`，**1,086,279,680 字节、578 个文件、SHA-256 077b7fb336a45ec3b8eea3ec703dee6ab1ea6225a66b964c881cbfaecd865dd5**。旧 `dist-package/vanta-desktop-0.1.0-win-x64-portable.zip`（162,927,069 字节，12-03 01:43）经核实不含 `resources/kernel`，无法按 daemon 契约启动内核，判定为不完整产物，保留原状未复用。
+- 并行会话核收记录：本克隆 `origin/main` 仍为 `c129cb7`，未见提交 `a98c58b`/`998c98b`；`ChromiumKernelBridge.kt` 在 `mobile/android` 全树不存在；「矩阵 181 秒 full PASS」「ZIP 131 文件 799,868,671 字节」与本机实测不符。按铁律仅记录本会话可复现结果，未据此勾选任何任务。
+
+### 遗留项与恢复条件
+
+- T-402 唯一余项：Windows `profile_matrix.py` 全维度（WebRTC 正控起）。恢复条件：在本机腾讯电脑管家中将 `C:\vanta-build\src\out\vanta-windows-x64\chrome.exe` 加入出站放行（或换无拦截软件的 Windows 机器）后复跑上表矩阵命令；本仓库 VM1 为 Linux 后端，不能运行 Windows chrome.exe。
+- 试用 ZIP 的内核为 debug 构建（475M chrome.dll），正式发布需 release 重编；ZIP 与解包目录均在 `.local/` 下不入 git。
+- `extensions_desktop.py` 的 darwin 门禁 Windows 化未展开。下一个可领取任务：T-402 放行后矩阵补跑，或 T-404 的 Windows 扩展矩阵。
+
+## 2026-12-04 · T-402 Windows 本机 UDP 放行尝试（结论：本机不可安全放行）
+
+### 背景与授权
+
+- 用户要求直接放行本机出站 UDP 以补跑 Windows `profile_matrix.py`。逐步授权了：chrome.exe 加入管家文件信任区、托盘退出管家、测试自签证书（CN=Vanta Local Test）导入 CurrentUser 受信任根、提权停 QQPCRTP 服务、提权停 TSSysKit 驱动、改下次启动进带网络的安全模式。
+
+### 实测链（每条均为本机执行记录）
+
+| 手段 | 实测结果 |
+| --- | --- |
+| 文件信任区加入 `chrome.exe`（C:\vanta-build…，11:21） | STUN 探测仍 0 包。 |
+| 自签证书 + Authenticode 签名 vantage.exe/chrome.dll/chrome_elf.dll + 证书入 Root/AuthRoot（签名校验 Valid） | 仍 0 包。 |
+| 官方版签名 Chrome 整目录复制到 `C:\vtemp-chrome-copy` 直启 | **5 包正常**——确认拦截按二进制信誉/签名主体判定，与路径、文件名无关。 |
+| `netsh advfirewall` 三配置文件 + 全量规则枚举 | 全部默认出站允许，无相关阻断规则，排除系统防火墙。 |
+| `netsh wfp show filters`（提权，2.9MB 转储） | 定位执行者：`Tencent TAONETFLOW` provider 在 OUTBOUND_TRANSPORT_V4/V6 等层注册 `FWP_ACTION_CALLOUT_UNKNOWN`，由 TSSysKit64_EV.sys（服务 TSSysKit）实现，callout 内静默丢 UDP（TCP/HTTP 正常，解释全部现象）。 |
+| 提权 `sc stop QQPCRTP` | 1052 NOT_STOPPABLE；提权 `taskkill /F /IM QQPCRTP.exe` 拒绝访问（自保护）。 |
+| 提权 `sc stop TSSysKit` | 永久 STOP_PENDING：句柄被存活 24h+ 的 QQPCRTP 持有；期间 STUN 仍 0 包。 |
+| 提权 `sc config TSSysKit start= disabled` + 重启 | 开机后自愈：TSSysKit 恢复 `StartMode=System`、Running，QQPCRTP Running（PID 3668），STUN 0 包。 |
+| `bcdedit /set {current} safeboot network` + 重启进带网络的安全模式 | **导致本机死机**，用户在安全模式内改回正常启动。已核实 `{current}` 无 safeboot 标志、当前为正常模式（TSSysKit Running 佐证）。 |
+
+### 结论与后续
+
+- 本机在保留腾讯电脑管家且不承担死机/系统损坏风险的前提下，无法放行未签名内核的出站 UDP。T-402 保持 `[/]`，Windows 矩阵全维度补跑需在无该软件的 Windows 机器上进行；仓库 Linux VM 不能运行 Windows chrome.exe，不能代跑。
+- 环境还原核查：BCD 已干净；TSSysKit/QQPCRTP 由管家自愈恢复为出厂状态。测试证书（thumbprint E31A06B8…8471，Root/AuthRoot/My 三处）已删除并核实 remaining=0；实验产物 `vantage.exe`、`C:\vtemp-chrome-copy`、`C:\vanta-build` 下全部诊断转储（scstop*.txt、tk.txt、tssk-off.txt、safeboot.txt、bcdchk.txt、wfp*.xml）已删除。
+- 下一个可领取任务：T-404 Windows 扩展矩阵（不受 UDP 拦截影响的部分）或 T-406。

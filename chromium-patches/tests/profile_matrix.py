@@ -742,6 +742,16 @@ def verify_privacy_matrix(browser, daemon):
         proxy = stack.enter_context(running_server(ThreadingHTTPServer(("127.0.0.1", 0), ProxyProbe)))
         proxy.tunnels = {}
         env = dict(os.environ, VANTA_IPC_DIR=str(root), VANTA_BROWSER_MODE="custom", VANTA_BROWSER_BIN=str(browser))
+        if sys.platform == "win32":
+            # Windows cannot wrap the kernel in a shell launcher (the bootstrap
+            # hello must carry the direct child pid), so the daemon hook injects
+            # the same fixture extension the macOS launcher path provides,
+            # without a debug port that would flip navigator.webdriver.
+            fixture = root.parent / "fixture-extension"
+            fixture.mkdir(exist_ok=True)
+            (fixture / "manifest.json").write_text(json.dumps({
+                "manifest_version": 3, "name": "Vanta matrix fixture", "version": "1.0.0"}))
+            env["VANTA_TEST_BROWSER_ARGS"] = json.dumps([f"--load-extension={fixture}"])
         process = subprocess.Popen([daemon, "--parent-stdio"], env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ids = [str(uuid4()) for _ in PROFILES]

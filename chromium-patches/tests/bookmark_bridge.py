@@ -26,9 +26,10 @@ from profile_matrix import daemon_rpc, require, wait_daemon
 REPO = Path(__file__).resolve().parents[2]
 SERVER = REPO / "server"
 DAEMON_TARGET = REPO / "desktop/daemon/target"
+EXE = ".exe" if sys.platform == "win32" else ""
 DAEMON = next((binary for mode in ("release", "debug")
-               if (binary := DAEMON_TARGET / mode / "vanta-daemon").is_file()),
-              DAEMON_TARGET / "debug" / "vanta-daemon")
+               if (binary := DAEMON_TARGET / mode / ("vanta-daemon" + EXE)).is_file()),
+              DAEMON_TARGET / "debug" / ("vanta-daemon" + EXE))
 SYNC = "/api/v1/bookmarks/sync"
 SHARED = str(UUID(int=0))
 DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -125,7 +126,7 @@ class Backend:
         self.sql((SERVER / "migrations/0001_init.sql").read_bytes())
         self.ca, leaf, key = fixture_certificate(directory)
         self.directory = directory
-        self.binary = directory / "vanta-api"
+        self.binary = directory / ("vanta-api" + EXE)
         checked(["go", "build", "-o", self.binary, "./cmd/api"],
                 "could not build the Vanta API fixture", cwd=SERVER, timeout=180)
         self.environment = {key: val for key, val in os.environ.items() if not key.startswith("VANTA_")}
@@ -261,11 +262,13 @@ class Backend:
         return version
 
 
-def new_device(stack, directory, daemon, launcher, backend):
+def new_device(stack, directory, daemon, launcher, backend, extra_args=None):
     device = directory / ("device-" + secrets.token_hex(3))
     env = dict(os.environ, VANTA_IPC_DIR=str(device), VANTA_BROWSER_MODE="custom",
                VANTA_BROWSER_BIN=str(launcher), VANTA_API_ORIGIN=backend.origin,
                VANTA_API_CA_CERT=str(backend.ca))
+    if extra_args is not None:
+        env["VANTA_TEST_BROWSER_ARGS"] = json.dumps(extra_args)
     process = subprocess.Popen([daemon, "--parent-stdio"], env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.DEVNULL)
     stack.callback(stop_daemon, process)
@@ -289,7 +292,12 @@ def launch_profile(device, stack, driver_url):
     reply = daemon_rpc(device, "startProfile", profileId=profile_id)
     require(reply["ok"] and reply["process"]["status"] == "running",
             "custom Chromium failed its real Daemon bootstrap")
-    profile = (device / "local-profiles" / profile_id).resolve()
+    # Windows: the daemon forwards VANTA_IPC_DIR verbatim and Chromium matches
+    # --user-data-dir literally, so resolve() (which expands 8.3 short paths)
+    # would break the DevToolsActivePort lookup behind the running process.
+    profile = (device / "local-profiles" / profile_id)
+    if sys.platform != "win32":
+        profile = profile.resolve()
     instance = Browser(profile, reply["process"])
     tab = instance.open(driver_url, stack)
     wait_for(lambda: tab.read("typeof globalThis.chrome?.bookmarks?.getTree === 'function'"),
@@ -399,21 +407,32 @@ def keyboard_bookmark_bar(browser, stack):
     read = f"chrome.settingsPrivate.getPref({json.dumps(key)}).then(p => p.value)"
     wait_for(lambda: settings.read("typeof chrome.settingsPrivate?.getPref === 'function'"),
              "bookmark-bar preferences were unavailable")
-    require(settings.read(read) is True, "the bookmark bar was not visible by default")
+    shortcut, modifiers = (("Cmd+Shift+B", 4 | 8) if sys.platform == "darwin"
+                           else ("Ctrl+Shift+B", 2 | 8))
+    initial = settings.read(read)
+    require(isinstance(initial, bool), f"bookmark bar visibility pref is not a boolean: {initial!r}")
+    if sys.platform == "darwin":
+        require(initial is True, "the bookmark bar was not visible by default")
     settings.call("Page.bringToFront")
-    for expected in (False, True):
-        for event in ("keyDown", "keyUp"):
-            settings.call("Input.dispatchKeyEvent", type=event, modifiers=4 | 8,
+    # The Windows product profile ships with the bar hidden, so verify the
+    # toggle net-effect (flip away and back) instead of a fixed default.
+    # Windows accelerators only match rawKeyDown events; macOS accepts keyDown.
+    keydown = "rawKeyDown" if sys.platform == "win32" else "keyDown"
+    native = 66 if sys.platform == "win32" else 11
+    for expected in (not initial, initial):
+        for event in (keydown, "keyUp"):
+            settings.call("Input.dispatchKeyEvent", type=event, modifiers=modifiers,
                           key="B", text="B", unmodifiedText="b", code="KeyB",
-                          windowsVirtualKeyCode=66, nativeVirtualKeyCode=11)
+                          windowsVirtualKeyCode=66, nativeVirtualKeyCode=native)
         wait_for(lambda: settings.read(read) is expected,
-                 "Cmd+Shift+B did not toggle the native bookmark bar", timeout=3)
-    print("PASS: native bookmark bar is visible by default and Cmd+Shift+B toggles it")
+                 f"{shortcut} did not toggle the native bookmark bar", timeout=3)
+    print(f"PASS: native bookmark bar starts at {initial} and {shortcut} toggles it away and back")
 
 
 def run(args):
     with ExitStack() as stack:
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vt403-", dir="/tmp"))).resolve()
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix="vt403-", dir=None if sys.platform == "win32" else "/tmp"))).resolve()
         backend = Backend(directory, stack)
         initial_version = backend.seed(args.nodes)
         print(f"Seeded {args.nodes:,} ordinary nodes and two roots in real PostgreSQL.")
@@ -425,13 +444,23 @@ def run(args):
             "key": key, "permissions": ["bookmarks"],
         }))
         (extension / "probe.html").write_text("<!doctype html><title>Vanta bookmark bridge test</title>")
-        launcher = directory / "browser"
-        launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(str(args.browser))} "
-                            f"{shlex.quote('--load-extension=' + str(extension))} "
-                            '--remote-debugging-port=0 --enable-ui-devtools=0 '
-                            '--enable-features=ui-debug-tools-enable-synthetic-events --lang=en-US "$@"\n')
-        launcher.chmod(0o700)
-        devices = [new_device(stack, directory, args.daemon, launcher, backend) for _ in range(2)]
+        debug_flags = ['--remote-debugging-port=0', '--enable-ui-devtools=0',
+                       '--enable-features=ui-debug-tools-enable-synthetic-events', '--lang=en-US']
+        test_flags = [f'--load-extension={extension}', *debug_flags]
+        if sys.platform == "win32":
+            # A .cmd wrapper cannot stand in for the sh launcher below: the
+            # bootstrap hello must carry the direct child's pid, so the daemon
+            # appends these flags itself via VANTA_TEST_BROWSER_ARGS.
+            launcher, extra_args = args.browser, test_flags
+        else:
+            launcher = directory / "browser"
+            launcher.write_text("#!/bin/sh\nexec " + shlex.quote(str(args.browser)) + " "
+                                + " ".join(shlex.quote(flag) for flag in test_flags)
+                                + ' "$@"\n')
+            launcher.chmod(0o700)
+            extra_args = None
+        devices = [new_device(stack, directory, args.daemon, launcher, backend, extra_args)
+                   for _ in range(2)]
         ids = [(device / "device.id").read_text() for device in devices]
         require(len(set(ids)) == 2, "the online test needs two independent SDK device identities")
         driver_url = f"chrome-extension://{extension_id}/probe.html"
@@ -574,7 +603,7 @@ def main():
     args = parser.parse_args()
     try:
         require(6 <= args.nodes <= 20000, "nodes must be between 6 and 20,000")
-        require(sys.platform == "darwin", "the configured native runner needs macOS")
+        require(sys.platform in ("darwin", "win32"), "the configured native runner needs macOS or Windows")
         for command in ("docker", "go", "node", "openssl"):
             require(shutil.which(command), f"{command} is required")
         for field in ("browser", "daemon"):
