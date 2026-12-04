@@ -115,7 +115,8 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
           rustup target add aarch64-linux-android
           printf 'JAVA_HOME=%s\nANDROID_NDK_HOME=%s\n' "$JAVA_HOME" \
             "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"

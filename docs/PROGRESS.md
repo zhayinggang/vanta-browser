@@ -1282,3 +1282,9 @@ T-408 保持 `[/]`。Android 托管打包使用现有发布密钥，等待 GitHu
 基于 `c731d91` 的跨平台文件名排序，在计算内核指纹前将 `BRANDING` 的 CRLF 归一为 LF。图标继续按原始字节计算。用 Git `core.autocrlf=true` 签出复验，macOS、Android 和 Windows 指纹都与修复前一致，已登记平台通过矩阵校验。
 
 换行回归用例在修复前失败、修复后通过。`actionlint .github/workflows/package.yml`、`make test-patches`（28/28）、`make test-desktop` 和 `git diff --check` 通过。T-408 保持 `[/]`，Windows 继续当前构建，待内核发布后登记并验收托管打包。
+
+## 2026-12-04 · T-408 Android 托管 runner 的 SDK 工具路径
+
+Android 的四项签名 Secrets 已配置。首次托管运行通过公开内核下载与校验，工具链准备在 `sdkmanager` 命令查找处退出 127。工作流改用 runner 镜像内 Android SDK 的 `cmdline-tools/latest/bin/sdkmanager`，沿用原有 SDK、Build Tools 和 NDK 版本。[首次 Android 打包](https://github.com/zhayinggang/vanta-browser/actions/runs/47364423240)
+
+在 `PATH` 缺少 `sdkmanager` 的环境中复验了工作流的工具准备步骤。`actionlint .github/workflows/package.yml`、`make test-patches`（28/28）、`make test-desktop` 和 `git diff --check` 通过。接续复跑 Android 托管打包并复核两个 APK 和 AAB 的签名证书。
