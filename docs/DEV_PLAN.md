@@ -230,7 +230,7 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 涉及文件　`chromium-patches/tests/extensions_desktop.py`、`desktop/daemon/src/extensions.rs`
   - 验收标准　Top 20 常用插件或真实 MV3 能力矩阵覆盖商店、CRX、解压目录、DNR、worker、offscreen、开发者模式、权限和更新。扩展数据随环境隔离。
   - 自动验证　`python3 chromium-patches/tests/extensions_desktop.py --top 20`
-  - 当前进展　已有 macOS arm64 内核通过解包运行、Web Store 入口、管理页手动更新、MV3 API 和双环境隔离。Daemon 通过本地 CRX3 签名及摘要校验。原生 CRX 安装、扩权更新及 T-205 私有包端到端仍待验收。
+  - 当前进展　已有 macOS arm64 内核通过解包运行、Web Store 入口、管理页手动更新、MV3 API 和双环境隔离。Daemon 通过本地 CRX3 签名及摘要校验。Windows x64 于 2026-12-04 以 release Daemon 与定制内核跑通自动段（4 项 PASS，命令退出 1 按实际待办计）：ACL 私有的按环境解包暂存、错误摘要 CRX 被 IPC 拒绝、签名主体与摘要一致、`chrome://extensions` 开发者模式与 Update 控件可见、解包 MV3 与私有包（`stageProfileExtension` 暂存后以 ENABLED 启动）两套环境的 worker/offscreen/DNR/`chrome.storage.local` 与 Cookie 交叉隔离，并校验暂存副本与实际加载目录逐文件 SHA-256 一致。余项：原生 CRX 安装授权与扩权更新需 GUI 下 `--interactive` 人工确认；Web Store 入口与管理页 Update 完成回调因本机无 `chromewebstore.google.com` 出站路由待复跑；跨 SID 负例因本机无第二个启用账户未补跑。
 
 - [/] **T-405 桌面多开压力及诊断回归**
   - 前置依赖　T-303、T-304、T-305、T-402、T-403、T-404、T-111

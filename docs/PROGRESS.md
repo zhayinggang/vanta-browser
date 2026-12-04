@@ -1074,3 +1074,57 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 - 本机在保留腾讯电脑管家且不承担死机/系统损坏风险的前提下，无法放行未签名内核的出站 UDP。T-402 保持 `[/]`，Windows 矩阵全维度补跑需在无该软件的 Windows 机器上进行；仓库 Linux VM 不能运行 Windows chrome.exe，不能代跑。
 - 环境还原核查：BCD 已干净；TSSysKit/QQPCRTP 由管家自愈恢复为出厂状态。测试证书（thumbprint E31A06B8…8471，Root/AuthRoot/My 三处）已删除并核实 remaining=0；实验产物 `vantage.exe`、`C:\vtemp-chrome-copy`、`C:\vanta-build` 下全部诊断转储（scstop*.txt、tk.txt、tssk-off.txt、safeboot.txt、bcdchk.txt、wfp*.xml）已删除。
 - 下一个可领取任务：T-404 Windows 扩展矩阵（不受 UDP 拦截影响的部分）或 T-406。
+
+## 2026-12-04 · T-404 Windows x64 MV3 扩展矩阵与私有包暂存回归
+
+### 背景与范围
+
+- 领取 T-404 的 Windows 部分：把 `chromium-patches/tests/extensions_desktop.py` 的 darwin 门禁扩到 win32，复用 T-403 的 Windows 适配（`VANTA_TEST_BROWSER_ARGS` + 原生进程回收），并补上私有包「分配 → 每环境隔离暂存 → 真正加载运行」这段断言。仅改该测试脚本，未动前端（`desktop/src/**`、`docs/prototype.html`），Rust/IPC 契约无变更。
+
+### 关键决策
+
+- Windows 不能用 `.cmd` 包装器代替 POSIX launcher：daemon 的 bootstrap hello 要求子进程自身 PID。改用 T-403 已验收的 `VANTA_TEST_BROWSER_ARGS`（仅 Custom 模式生效、未设置时行为不变）注入 `--remote-debugging-port=0 --lang=en-US --load-extension=<共享解包夹具>,<私有包解出目录>`；macOS 仍走原 launcher 路径，逻辑未改。
+- 该钩子在 daemon 进程级读取一次，两套环境必然共用同一串参数，因此 Windows 按共享路径加载。为不削弱「暂存副本就是运行内容」的证明，新增 `tree_digest()` 比较 daemon 暂存目录与浏览器实际加载目录的逐文件 SHA-256 映射。并发夹具使用不同 manifest key（同一 `--load-extension` 里相同 ID 会冲突），并把 Cookie 名参数化，否则两套夹具会在同一浏览器内互相覆盖 `chrome.cookies`，隔离断言失去意义。
+- Unix 的 `0700` 断言在 Windows 上的等价物是真实 ACL 校验：`acl_is_private()` 经 PowerShell `Get-Acl` 要求暂存目录与 `vanta-extension-sources` 只有一条 Allow/FullControl ACE 且主体 SID 等于当前用户，与 daemon `windows.rs` 的 SDDL `O:{sid}D:P(A;OICI;FA;;;<sid>)` 对齐。首版取 `FileSystemAccessRule` 的 SID 失败（实测该类型无可用的 `SecurityIdentifier` 属性，`FileSystemRights` 数值为 2032127 而非 -1），改为 `IdentityReference.Translate([SecurityIdentifier]).Value` 比较并以 `-ieq $id.Name` 兜底后通过。
+- Rust `canonicalize()` 返回 `\\?\` 前缀路径，新增 `local_path()` 还原为普通 Win32 路径再做包含判定；Windows 下不 `resolve()` 环境目录，避免 8.3 短路径使 Chromium 的 `--user-data-dir` 字面不匹配（Lockfile、exit 21）。
+- 进程回收 `reap()`：先 `taskkill /pid`（不加 `/F`，保留 profile 落盘），仍存活才 `taskkill /f /t /pid`；存活判定用 `tasklist /fi`。
+- 诊断改造：`record()` 让每个网络或图形依赖项在失败当场打印 `PENDING: <原因>` 再汇总，不再静默；新增 `--no-interactive` 显式只跑自动项（`--interactive` 默认跟随 `sys.stdin.isatty()`，在本 shell 会误判并卡在 `input()`）。
+
+### 实测命令与结果（Windows 11 x64 原生，release Daemon + 定制内核）
+
+| 命令 | 实测结果 |
+| --- | --- |
+| `python3 -u chromium-patches/tests/extensions_desktop.py --top 20 --no-interactive --browser C:\vanta-build\src\out\vanta-windows-x64\chrome.exe --daemon desktop/daemon/target/release/vanta-daemon.exe` | 4 项 PASS、3 项 PENDING，退出 1（按实际结果计失败，不伪造通过）。 |
+
+通过的自动项（脚本原样输出）：
+
+- `PASS: Daemon unpacked mounts are private; native CRX signing identity and digests verified`：两套环境的解包暂存目录互不共享且 ACL 私有；带错误 `sha256` 的 CRX 被 IPC 以 `invalid_argument` 拒绝；预编译内核 `--pack-extension` 产出的 CRX3，其签名主体派生的扩展 ID 与摘要与 daemon 记录一致；私有包暂存副本逐字节等于源包，解出的载荷与签名源目录的 SHA-256 映射一致。
+- `PASS: chrome://extensions, developer mode, unpacked loading and Update control visibility`。
+- `PASS: unpacked MV3 service worker, offscreen DOM, DNR and same-ID storage/cookie/origin isolation`。
+- `PASS: private CRX3 payload service worker, offscreen DOM, DNR and same-ID storage/cookie/origin isolation`：本轮新增段，私有包经 `stageProfileExtension` 落到该环境自己的目录后确实以 ENABLED 启动，并跑完与解包夹具同一套 worker/offscreen/DNR/存储与 Cookie 交叉隔离断言。
+
+待落地项与真实原因：
+
+- `PENDING: official Web Store page did not successfully load` 与 `PENDING: manual update did not report completion`。本机 `curl --max-time 12 https://chromewebstore.google.com/` 超时（HTTP 000）；`netsh winhttp show proxy` 为直接访问、注册表 `ProxyEnable=0x0`，且 `127.0.0.1:7897` 无监听进程 → 没有可达出站路由。这两项在 2026-12-02 的 macOS 运行中已实测通过，本轮属环境阻断而非产品缺陷。恢复条件：提供到 `chromewebstore.google.com` 的出站访问后复跑上表命令。
+- `PENDING (manual): native CRX consent and the signed permission-increasing update need --interactive in a GUI session.`：拖拽 `.crx`、取消首次安装、确认同包安装与扩权更新均需真实图形交互。恢复条件：在本机 GUI 终端执行同一命令并去掉 `--no-interactive`、加 `--interactive`，按脚本提示操作。
+
+### 步骤 2（T-301 跨 SID 负例）
+
+- 本机 `Get-LocalUser` 只有当前账户 `Enabled=True`（Administrator、Guest、DefaultAccount、WDAGUtilityAccount 均 `Enabled=False`），不存在第二个可登录的 Windows 账户，跨 SID 负例未补跑。T-301 保持 `[/]`，其云端 7/7 与同账户双环境结论不变。
+
+### 自动验证
+
+| 命令 | 实测结果 |
+| --- | --- |
+| `cargo fmt --manifest-path desktop/daemon/Cargo.toml -- --check` | 退出 0 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml` | 17 个单测 + 5 个 `tests/launch.rs` 集成测试全部通过，退出 0 |
+| `python3 -m unittest discover -s chromium-patches/tests -v` | Ran 13 tests，OK，退出 0。需先加载 VS 2022 BuildTools 的 `vcvars64.bat` 并设 `CXX=cl CC=cl`；本机 `Community` 安装目录下没有 `vcvars64.bat`，可用路径是 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat` |
+
+### 环境与现场清理
+
+- 运行后核实无残留：`chrome.exe` 中匹配测试用户数据目录的进程数为 0、`vanta-daemon.exe` 为 0，本轮 `vt404-*` 临时目录已随 ExitStack 释放；诊断用的临时脚本与探测目录已删除。
+
+### 遗留项与下一个可领取任务
+
+- T-404 保持 `[/]`：Web Store 入口与原生 Update 完成回调（网络阻断）、原生 CRX 安装授权与扩权更新（GUI 人工）三段尚未在本机落地；Windows x64 的自动化覆盖面已包含私有包端到端加载运行。
+- 下一个可领取任务：T-406 双平台签名与公证；或在具备 `chromewebstore.google.com` 出站路由和第二个 Windows 账户的机器上，一次补完 T-404 剩余段与 T-301 跨 SID 负例。

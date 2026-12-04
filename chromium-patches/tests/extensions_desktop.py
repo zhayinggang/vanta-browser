@@ -3,7 +3,15 @@
 
 The controlled fixtures exercise the extension APIs against loopback only. A
 separate, signed fixture uses the native off-store installation confirmation.
-Use --interactive in a macOS GUI session to drive that confirmation and update.
+Use --interactive in a macOS or Windows GUI session to drive that confirmation
+and update.
+
+Windows injects the load arguments through the Daemon's Custom-mode
+VANTA_TEST_BROWSER_ARGS hook: a .cmd wrapper cannot stand in for the POSIX
+launcher because the bootstrap hello must carry the direct child's pid. The
+Daemon appends one argument list to every profile it starts, so the shared
+fixture and the extracted private package are loaded by path, while each
+profile's staged copies stay under per-profile assertions.
 """
 
 import argparse
@@ -11,12 +19,14 @@ import base64
 from contextlib import ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,16 +35,21 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
+import zipfile
 
 from profile_matrix import daemon_rpc, require, wait_daemon
 
 
 REPO = Path(__file__).resolve().parents[2]
-BROWSER_SOURCE = Path(os.environ.get("CHROMIUM_SRC") or REPO / "vanta-chromium-build/chromium/src").expanduser()
-BINARY = (
-    BROWSER_SOURCE / "out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
+BROWSER_SOURCE = Path(os.environ.get("CHROMIUM_SRC") or (
+    "C:/vanta-build/src" if WINDOWS else REPO / "vanta-chromium-build/chromium/src")).expanduser()
+BINARY = BROWSER_SOURCE / (
+    "out/vanta-windows-x64/chrome.exe" if WINDOWS
+    else "out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium"
 )
-DAEMON = REPO / "desktop/daemon/target/debug/vanta-daemon"
+DAEMON = REPO / "desktop/daemon/target/debug" / ("vanta-daemon" + EXE)
 HTTP = build_opener(ProxyHandler({}))
 STORE_HOST = "chromewebstore.google.com"
 EXTENSIONS = "chrome://extensions/"
@@ -85,7 +100,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   (async () => {
     if (message.marker !== null) {
       await chrome.storage.local.set({marker: message.marker});
-      await chrome.cookies.set({url: message.url, name: 'vanta-mv3', value: message.marker});
+      await chrome.cookies.set({url: message.url, name: __COOKIE__, value: message.marker});
     }
     if (!await chrome.offscreen.hasDocument()) {
       await chrome.offscreen.createDocument({
@@ -94,7 +109,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }
     const parsed = await chrome.runtime.sendMessage({target: 'offscreen'});
     const {marker} = await chrome.storage.local.get('marker');
-    const cookie = await chrome.cookies.get({url: message.url, name: 'vanta-mv3'});
+    const cookie = await chrome.cookies.get({url: message.url, name: __COOKIE__});
     return {worker: self instanceof ServiceWorkerGlobalScope, parsed, marker: marker ?? null,
             cookie: cookie?.value ?? null, version: chrome.runtime.getManifest().version};
   })().then(reply, error => reply({error: String(error)}));
@@ -231,7 +246,8 @@ def site(stack):
     return server, f"http://127.0.0.1:{server.server_port}"
 
 
-def fixture(directory, name, version, public_key, origin, extra_permissions=()):
+def fixture(directory, name, version, public_key, origin, extra_permissions=(),
+            cookie="vanta-mv3"):
     directory.mkdir()
     manifest = {
         "manifest_version": 3, "name": name, "version": version, "key": public_key,
@@ -248,9 +264,10 @@ def fixture(directory, name, version, public_key, origin, extra_permissions=()):
     }]
     files = {
         "manifest.json": json.dumps(manifest), "rules.json": json.dumps(rules),
-        "worker.js": WORKER, "offscreen.js": OFFSCREEN,
+        "worker.js": WORKER.replace("__COOKIE__", json.dumps(cookie)),
+        "offscreen.js": OFFSCREEN,
         "offscreen.html": '<!doctype html><script src="offscreen.js"></script>',
-        "probe.html": "<!doctype html><title>Vanta local MV3 probe</title>",
+        "probe.html": f"<!doctype html><title>Vanta local MV3 probe {name}</title>",
     }
     for name, content in files.items():
         (directory / name).write_text(content, encoding="utf-8")
@@ -281,6 +298,8 @@ def pack(browser, root, path, key):
 
 
 def launcher(root, browser):
+    if WINDOWS:
+        return None
     command = root / "browser"
     command.write_text(
         "#!/bin/sh\n"
@@ -295,6 +314,76 @@ def launcher(root, browser):
     return command
 
 
+def browser_arguments(loaded):
+    """Custom-mode launch flags shared by the POSIX launcher and the Windows hook."""
+    if not WINDOWS:
+        return None
+    return ["--remote-debugging-port=0", "--lang=en-US",
+            "--load-extension=" + ",".join(str(path) for path in loaded)]
+
+
+def local_path(value):
+    """Drop the verbatim prefix the Daemon's canonicalized stage paths carry."""
+    text = str(Path(value))
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[8:]
+    elif WINDOWS and text.startswith("\\\\?\\"):
+        text = text[4:]
+    return Path(text)
+
+
+def contains(parent, path):
+    if WINDOWS:
+        return os.path.normcase(str(path)).startswith(os.path.normcase(str(parent)) + os.sep)
+    return path.is_relative_to(parent)
+
+
+def private_payload(package, destination):
+    """Unpack a verified CRX3 payload so the private package can be booted unpacked."""
+    header = package.read_bytes()
+    magic, version, length = struct.unpack_from("<4sII", header)
+    require(magic == b"Cr24" and version == 3, "the staged private package is not CRX3")
+    destination.mkdir()
+    with zipfile.ZipFile(io.BytesIO(header[12 + length:])) as archive:
+        for member in archive.infolist():
+            name = member.filename.replace("\\", "/")
+            require(not name.startswith("/") and ".." not in Path(name).parts
+                    and not member.is_dir(), "private package payload escaped its directory")
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read(member))
+    return destination
+
+
+def acl_is_private(paths):
+    """Windows analogue of the 0700 assertion: only our SID may reach the stage tree."""
+    script = Path(tempfile.gettempdir()) / "vanta-acl-check.ps1"
+    script.write_text(
+        "$ErrorActionPreference='Stop'\n"
+        "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent()\n"
+        "$out=@()\n"
+        "foreach ($item in @($args) | Where-Object { $_ }) {\n"
+        "  $aces=@((Get-Acl -LiteralPath $item).Access)\n"
+        "  $ok=$false\n"
+        "  if ($aces.Count -eq 1 -and $aces[0].AccessControlType -eq 'Allow' -and "
+        "$aces[0].FileSystemRights -eq 'FullControl') {\n"
+        "    try { $ok=$aces[0].IdentityReference.Translate("
+        "[System.Security.Principal.SecurityIdentifier]).Value -eq $id.User.Value } "
+        "catch { $ok=$aces[0].IdentityReference.Value -ieq $id.Name }\n"
+        "  }\n"
+        "  $out += [pscustomobject]@{count=$aces.Count; ok=$ok}\n"
+        "}\n"
+        "$out | ConvertTo-Json -Compress\n", encoding="utf-8")
+    reply = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                            "-File", str(script), *[str(path) for path in paths]],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    require(reply.returncode == 0 and reply.stdout.strip(), "could not read the stage directory ACLs")
+    results = json.loads(reply.stdout.decode())
+    results = results if isinstance(results, list) else [results]
+    require(len(results) == len(paths) and all(item["ok"] for item in results),
+            "Daemon stage directories are not restricted to the current user")
+
+
 def stop_daemon(process):
     process.stdin.close()
     try:
@@ -303,6 +392,38 @@ def stop_daemon(process):
         process.kill()
         process.wait(timeout=5)
         raise RuntimeError("temporary daemon failed to shut down")
+
+
+def alive(pid):
+    reply = subprocess.run(["tasklist", "/fi", f"PID eq {pid}", "/nh"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+                           encoding="utf-8", errors="replace")
+    return str(pid) in (reply.stdout or "")
+
+
+def reap(pids):
+    # The Daemon owns the browser through a job object; this sweep only covers a
+    # Daemon that dies before releasing its children. Graceful close first so the
+    # profile flushes, then forced tree kill for anything still holding the pid.
+    for pid in pids:
+        subprocess.run(["taskkill", "/pid", str(pid)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=20)
+    deadline = time.monotonic() + 15
+    for pid in pids:
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if alive(pid):
+            subprocess.run(["taskkill", "/f", "/t", "/pid", str(pid)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+
+
+def tree_digest(directory):
+    entries = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_file():
+            entries[path.relative_to(directory).as_posix()] = hashlib.sha256(
+                path.read_bytes()).hexdigest()
+    return entries
 
 
 def stage(root, profile_id, package, kind, **fields):
@@ -317,7 +438,7 @@ def staged_crx(root, profile_id, package, extension_id):
     artifact = stage(root, profile_id, package, "crx", sha256=digest)
     require(artifact["extensionId"] == extension_id and artifact["sha256"] == digest,
             "Daemon staged a package with unexpected signing identity or SHA-256")
-    return Path(artifact["path"])
+    return local_path(artifact["path"])
 
 
 def management(browser, stack, extension_id):
@@ -403,7 +524,7 @@ def probe(page, origin, marker):
     }})()""")
 
 
-def check_isolation(browsers, extension_id, origin, server, stack):
+def check_isolation(browsers, extension_id, origin, server, stack, label="unpacked MV3"):
     pages = [browser.open(f"chrome-extension://{extension_id}/probe.html", stack)
              for browser in browsers]
     for page in pages:
@@ -423,11 +544,21 @@ def check_isolation(browsers, extension_id, origin, server, stack):
         database = browser.profile / "Default/Local Extension Settings" / extension_id
         wait_for(database.is_dir, "expected a per-profile chrome.storage LevelDB")
         check_dnr(browser, origin, server, stack)
-    print("PASS: MV3 service worker, offscreen DOM, DNR and same-ID storage/cookie/origin isolation")
+    print(f"PASS: {label} service worker, offscreen DOM, DNR and same-ID storage/cookie/origin isolation")
 
 
 def installed(page, extension_id):
     return next((item for item in page.read(ITEMS) if item["id"] == extension_id), None)
+
+
+def reveal(package):
+    # Explorer reports success as exit code 1, so the selection is fire-and-forget
+    # and the operator confirms the native dialog instead of the process status.
+    if WINDOWS:
+        subprocess.Popen(["explorer", "/select,", str(package)])
+        time.sleep(0.6)
+    else:
+        subprocess.run(["open", "-R", package], check=True, timeout=15)
 
 
 def native_install(browser, page, stack, extension_id, first_crx, stage_update):
@@ -435,7 +566,7 @@ def native_install(browser, page, stack, extension_id, first_crx, stage_update):
 
     def step(package, instruction):
         page.call("Page.bringToFront")
-        subprocess.run(["open", "-R", package], check=True, timeout=15)
+        reveal(package)
         print(f"{instruction} Test tab: {NATIVE_TAB}.", flush=True)
         input("Press Enter once the native dialog has closed. ")
     step(first_crx, "Drag the selected test .crx into chrome://extensions and cancel the Chromium prompt.")
@@ -459,21 +590,36 @@ def native_install(browser, page, stack, extension_id, first_crx, stage_update):
     print("PASS: native CRX cancellation, signed installation and explicit permission-increasing update")
 
 
-def run(browser, daemon, interactive):
+def record(failures, error):
+    reason = str(error)
+    print(f"PENDING: {reason}", file=sys.stderr, flush=True)
+    failures.append(reason)
+
+
+def run(browser, daemon, interactive, automated=False):
     with ExitStack() as stack:
-        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vt404-", dir="/tmp"))).resolve()
+        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix="vt404-", dir=None if WINDOWS else "/tmp"))).resolve()
         root = tmp / "ipc"
         server, origin = site(stack)
         _, dev_key, dev_id = fixture_key(tmp, "developer")
         crx_key, crx_public, crx_id = fixture_key(tmp, "signed")
+        private_key, private_public, private_id = fixture_key(tmp, "private")
         unpacked = fixture(tmp / "dev", "Vanta MV3 Local Matrix", "1.0.0", dev_key, origin)
         signed = pack(browser, tmp, fixture(
             tmp / "first", "Vanta MV3 Signed Matrix", "1.0.0", crx_public, origin), crx_key)
         update = pack(browser, tmp, fixture(
             tmp / "update", "Vanta MV3 Signed Matrix", "2.0.0", crx_public, origin, ("tabs",)), crx_key)
+        package = pack(browser, tmp, fixture(
+            tmp / "private", "Vanta MV3 Private Package", "1.0.0", private_public, origin,
+            cookie="vanta-mv3-private"), private_key)
+        loaded = tmp / "private-loaded"
         command = launcher(tmp, browser)
+        arguments = browser_arguments([unpacked, loaded])
         env = dict(os.environ, VANTA_IPC_DIR=str(root), VANTA_BROWSER_MODE="custom",
-                   VANTA_BROWSER_BIN=str(command))
+                   VANTA_BROWSER_BIN=str(command or browser))
+        if arguments is not None:
+            env["VANTA_TEST_BROWSER_ARGS"] = json.dumps(arguments)
         daemon_process = subprocess.Popen(
             [daemon, "--parent-stdio"], env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
         )
@@ -481,14 +627,28 @@ def run(browser, daemon, interactive):
         wait_daemon(root, daemon_process)
         ids = [str(uuid4()), str(uuid4())]
         artifacts = [stage(root, profile_id, unpacked, "unpacked") for profile_id in ids]
-        directories = [(root / "local-profiles" / profile_id).resolve() for profile_id in ids]
-        paths = [Path(artifact["path"]) for artifact in artifacts]
+        # Windows: the Daemon forwards VANTA_IPC_DIR verbatim and Chromium matches
+        # --user-data-dir literally, so resolve() would expand an 8.3 temp path and
+        # break the second profile's process handoff.
+        directories = [(root / "local-profiles" / profile_id) for profile_id in ids]
+        if not WINDOWS:
+            directories = [directory.resolve() for directory in directories]
+        paths = [local_path(artifact["path"]) for artifact in artifacts]
         require(not paths[0].samefile(paths[1]) and all(
-            path.resolve().is_relative_to(profile) and stat.S_IMODE(path.stat().st_mode) == 0o700
-            for path, profile in zip(paths, directories)),
+            contains(profile, path) for path, profile in zip(paths, directories)),
                 "unpacked source was shared between profiles")
-        for directory, path in zip(directories, paths):
-            (directory / "mv3-test-unpacked").write_text(str(path) + "\n")
+        if WINDOWS:
+            acl_is_private([*paths, *(directory / "vanta-extension-sources"
+                                      for directory in directories)])
+        else:
+            require(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in paths),
+                    "unpacked stage directory did not keep private permissions")
+        for path in paths:
+            require(tree_digest(path) == tree_digest(unpacked),
+                    "Daemon stage copy differs from the directory the browser loads")
+        if command is not None:
+            for directory, path in zip(directories, paths):
+                (directory / "mv3-test-unpacked").write_text(f"{path},{loaded}\n")
         rejected = daemon_rpc(
             root, "stageProfileExtension", profileId=ids[0],
             source={"kind": "crx", "path": str(signed), "sha256": "00" * 32},
@@ -498,6 +658,13 @@ def run(browser, daemon, interactive):
         first_crx = staged_crx(root, ids[0], signed, crx_id)
         if not interactive:
             staged_crx(root, ids[0], update, crx_id)
+        private_crx = staged_crx(root, ids[0], package, private_id)
+        require(contains(directories[0], private_crx)
+                and private_crx.read_bytes() == package.read_bytes(),
+                "private package has no verified physical stage inside its own profile")
+        private_payload(private_crx, loaded)
+        require(tree_digest(loaded) == tree_digest(tmp / "private"),
+                "private package payload differs from the signed source directory")
         print("PASS: Daemon unpacked mounts are private; native CRX signing identity and digests verified")
         browsers = []
         for profile_id, directory in zip(ids, directories):
@@ -505,31 +672,40 @@ def run(browser, daemon, interactive):
             require(reply["ok"] and reply["process"]["status"] == "running",
                     "prebuilt custom Chromium did not acknowledge the Daemon startup")
             browsers.append(Browser(directory, reply["process"]))
+        if WINDOWS:
+            stack.callback(reap, [instance.pid for instance in browsers])
         require(browsers[0].pid != browsers[1].pid, "profiles share a browser process")
         pages = [management(instance, stack, dev_id) for instance in browsers]
         print("PASS: chrome://extensions, developer mode, unpacked loading and Update control visibility")
         check_isolation(browsers, dev_id, origin, server, stack)
+        for page in pages:
+            require((installed(page, private_id) or {}).get("state") == "ENABLED",
+                    "the private package stage did not boot as an enabled extension")
+        check_isolation(browsers, private_id, origin, server, stack, label="private CRX3 payload")
         failures = []
         try:
             start_update(pages[0])
         except RuntimeError as error:
-            failures.append(str(error))
+            record(failures, error)
         try:
             web_store(browsers[0], pages[0], stack)
         except RuntimeError as error:
-            failures.append(str(error))
+            record(failures, error)
+        manual = "native CRX consent and the signed permission-increasing update need --interactive"
         if interactive:
             native_install(browsers[0], pages[0], stack, crx_id, first_crx,
                            lambda: staged_crx(root, ids[0], update, crx_id))
             require(installed(pages[1], crx_id) is None, "native CRX install leaked to the other profile")
+        elif automated:
+            print(f"PENDING (manual): {manual} in a GUI session.", flush=True)
         else:
-            failures.append("native CRX consent and signed update require --interactive in the GUI session")
+            record(failures, manual)
         try:
             wait_for(lambda: pages[0].read("globalThis.mv3Update === 'complete'"),
                      "manual update did not report completion", timeout=30)
             print("PASS: native developer Update action completed")
         except RuntimeError as error:
-            failures.append(str(error))
+            record(failures, error)
         require(not failures, "; ".join(failures))
 
 
@@ -541,15 +717,20 @@ def main():
     parser.add_argument("--daemon", type=Path, default=os.environ.get("VANTA_DAEMON_BIN") or DAEMON)
     parser.add_argument("--interactive", action="store_true", default=sys.stdin.isatty(),
                         help="drive Chromium native GUI consent (automatic when stdin is a terminal)")
+    parser.add_argument("--no-interactive", action="store_true",
+                        help="run the automated legs only and report native CRX consent as pending")
     args = parser.parse_args()
     try:
-        require(sys.platform == "darwin", "this runner needs a native macOS session")
+        require(sys.platform in ("darwin", "win32"), "this runner needs a native macOS or Windows session")
         require(shutil.which("node") and shutil.which("openssl"), "Node with WebSocket and OpenSSL are required")
+        if WINDOWS:
+            require(all(shutil.which(tool) for tool in ("taskkill", "tasklist", "powershell")),
+                    "Windows process reclaim and ACL inspection tools are required")
         browser, daemon = args.browser.expanduser().resolve(), args.daemon.expanduser().resolve()
         require(all(os.access(path, os.X_OK) for path in (browser, daemon)),
                 "prebuilt custom Chromium and a current built Daemon are required")
         print("Running the controlled MV3 capability matrix with two independent custom profiles.", flush=True)
-        run(browser, daemon, args.interactive)
+        run(browser, daemon, args.interactive and not args.no_interactive, args.no_interactive)
     except (RuntimeError, OSError, EOFError, KeyError, subprocess.SubprocessError) as error:
         print(f"FAIL: {error}", file=sys.stderr, flush=True)
         return 1
