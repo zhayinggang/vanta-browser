@@ -36,7 +36,7 @@ export function Login({ busy, onLogin, onOtp, onNotify }: Props) {
     <div className="page-stack">
       <div className="page-head">
         <div>
-          <h1 className="page-title">{mode === "login" ? "登录 Vanta" : "注册自建账号"}</h1>
+          <h1 className="page-title">{mode === "login" ? "登录 Vexel" : "注册自建账号"}</h1>
           <p className="page-desc">
             直连自建后台认证中心，访问指纹环境与账号级云端书签栏。
           </p>

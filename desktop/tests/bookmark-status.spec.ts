@@ -118,7 +118,7 @@ test("T-304: first-login bookmark conflict modal preserves local tree until choi
 
   await page.getByRole("button", { name: "书签云同步" }).click();
   await expect(page.locator(".tree")).toContainText("本地工作台 · 内部文档");
-  await expect(page.locator(".tree")).not.toContainText("Vanta 控制台 · 生产集群");
+  await expect(page.locator(".tree")).not.toContainText("Vexel 控制台 · 生产集群");
   await expect(page.locator(".sync-bar")).toContainText("离线待同步");
   await expect(page.locator(".sync-bar")).toContainText("2 项待上传");
 
@@ -134,7 +134,7 @@ test("T-304: first-login bookmark conflict modal preserves local tree until choi
   await modal.getByRole("button", { name: "合并到账号书签" }).click();
   await expect(modal).toHaveCount(0);
   await expect(page.locator(".tree")).toContainText("本地工作台 · 内部文档");
-  await expect(page.locator(".tree")).toContainText("Vanta 控制台 · 生产集群");
+  await expect(page.locator(".tree")).toContainText("Vexel 控制台 · 生产集群");
   await expect(page.locator(".sync-bar")).toContainText("已同步");
   await expect(page.locator(".sync-bar")).toContainText("最近同步于");
 
@@ -231,14 +231,14 @@ test("T-304: failed sync shows retry button, overwrite replaces local tree & log
   await page.getByRole("button", { name: "书签云同步" }).click();
   await page.getByRole("button", { name: "选择合并或覆盖" }).click();
   await modal.getByRole("button", { name: "以云端覆盖本地" }).click();
-  await expect(page.locator(".tree")).toContainText("Vanta 控制台 · 生产集群");
+  await expect(page.locator(".tree")).toContainText("Vexel 控制台 · 生产集群");
   await expect(page.locator(".tree")).not.toContainText("本地工作台 · 内部文档");
 
   // Logout with clearLocalData = true
   await page.getByRole("button", { name: "账号与安全" }).click();
   await page.getByLabel("清除本地账号书签和待同步操作").check();
   await page.getByRole("button", { name: "退出登录" }).click();
-  await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "登录 Vexel" })).toBeVisible();
 
   const logoutCalls = await page.evaluate(
     () => (window as unknown as { __logoutCalls: boolean[] }).__logoutCalls
@@ -441,7 +441,7 @@ test("T-304: onSyncStatusChanged push, resolveInitialBookmarks(merge/overwrite),
       authStatus: "revoked",
     });
   });
-  await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "登录 Vexel" })).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("当前设备会话已被吊销，请重新登录。");
   await page.getByRole("button", { name: "书签云同步" }).click();
   await expect(page.getByRole("heading", { name: "登录后查看云端书签" })).toBeVisible();

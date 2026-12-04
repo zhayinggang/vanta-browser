@@ -1212,3 +1212,35 @@ awk '/^Preparing|^Loopback TLS|^Retrying|^Launched|^Peak|^Reclaimed|^FAIL/ { pri
 ## 2026-12-04 · 桌面提交前复核
 
 `make test-desktop`、Electron 进程测试（11/11）、Playwright（10/10）、Daemon 锁定依赖测试（28/28）和 `make test-patches`（13/13）通过。复跑 macOS 私有 CRX 联调与 Crashpad 导出，确认实际 ZIP 只写统计摘要，未包含测试 URL 或凭据。诊断 ZIP 由 Git 忽略。T-404 原生授权及扩权更新、T-405 完整 24 小时压测仍待验收。
+
+## 2026-12-04 · T-408 Git 标签触发三端打包
+
+`Package Vanta` 只为新推送的 Git 标签打包。Windows x64、macOS arm64 和 Linux x64 的自托管 runner 复用各自固定版本 Chromium 构建目录。Windows 使用上游 `mini_installer` 的运行时归档，macOS 打包 `Vanta.app` 并做临时签名。Android 用同一发布密钥签署宿主 APK、宿主 AAB 和定制 Chromium APK。产物从对应标签的 GitHub Actions Artifacts 下载。
+
+| 验证 | 结果 |
+| --- | --- |
+| `actionlint .github/workflows/package.yml`、`git diff --check` | 通过。另解析 YAML 核对标签过滤、新标签门禁和三端矩阵。 |
+| `make test-patches` | 16/16 通过，含构建失败清理、重试和保护未提交修改。在固定上游提交的临时索引上预检 26 个补丁也通过。 |
+| `make test-desktop`、`cargo build --locked --release --manifest-path desktop/daemon/Cargo.toml --target-dir desktop/daemon/target` | 桌面构建、3 项协议测试和 macOS release Daemon 构建通过。 |
+| `python3 chromium-patches/release/package_desktop.py macos --chromium-out <既有内核目录> --output <临时目录>` | 用已有 arm64 Chromium 生成 ZIP。解压后 ZIP 和签名校验通过，实际启动 Electron 并通过随包 Daemon 启停了 Chromium。 |
+| `sh core-sdk/scripts/package-mobile.sh --android-only`、`sh core-sdk/scripts/package-mobile.sh` | 本机生成 ARM64 Android SDK。复验原入口也生成了 iOS 设备和模拟器切片。 |
+| `bash mobile/android/package-release.sh` | 本机用已有 ARM64 Chromium APK 和临时密钥生成两个 APK 和宿主 AAB。核对三件产物都只有 ARM64 原生库、签名证书一致。内核 APK 通过 16 KB 对齐校验和扩展预检。 |
+
+T-408 保持 `[/]`。GitHub Actions runner 列表请求返回 403，当前凭据无法核实 runner 注册状态。下一步按 README 配置 runner 与 Android Secrets，再推送首个标签验收三端构建和上传，补跑 Windows ZIP 原生启动。桌面正式签名和公证由 T-406 跟踪。
+
+## 2026-12-04 · T-408 补充 DMG 和 EXE 安装包
+
+同一次标签构建为每个桌面平台生成安装包和 ZIP。macOS 用已经签名的 `Vanta.app` 生成只读 DMG，并提供「应用程序」快捷入口。Windows 用 Inno Setup 将同一份桌面运行时装入 EXE，默认安装到当前用户目录，创建开始菜单项，并为内置 Chromium 配置沙箱所需的读取权限。
+
+| 验证 | 结果 |
+| --- | --- |
+| `actionlint .github/workflows/package.yml`、`git diff --check` | 通过。 |
+| `make test-patches`、`make test-desktop` | 18 项补丁和打包测试通过。桌面类型检查、生产构建和 3 项协议测试通过。 |
+| `python3 chromium-patches/release/package_desktop.py macos --chromium-out <既有内核目录>` | 生成 `vanta-macos-arm64.dmg` 和 `vanta-macos-arm64.zip`。`hdiutil verify`、只读挂载、应用和内核签名校验、ZIP 完整性校验及复制安装后的 Chromium 启停均通过。 |
+| 在 Linux x64 容器运行 Inno Setup 7.1.1 安装器以启动 `ISCC.exe` | Wine 的 Windows 10 和 Windows 11 兼容模式下，Inno Setup 均在安装编译器前报告操作系统版本不受支持。Windows 11 兼容模式同时触发 Rosetta 的 GDT 错误。 |
+
+T-408 保持 `[/]`。在已将 Inno Setup 6.3 或更高版本的 `ISCC.exe` 加入 PATH 的 Windows runner 上补验 EXE 编译、安装、启动和卸载，并完成三端首次标签运行。
+
+## 2026-12-04 · 打包与品牌提交前复核
+
+`actionlint`、`make test-patches`（18/18）、发布脚本语法检查、桌面构建、Electron 进程测试（11/11）及 Playwright（11/11）通过。Android 调试 APK 编译通过，iOS 配置和图标清单校验通过。Git 忽略本地 runner 凭据和桌面安装产物。T-408 仍待 Windows 原生安装包和三端标签构建验收。

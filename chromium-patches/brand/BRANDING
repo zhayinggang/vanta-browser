@@ -1,0 +1,10 @@
+COMPANY_FULLNAME=Vexel
+COMPANY_SHORTNAME=Vexel
+PRODUCT_FULLNAME=Vexel Browser
+PRODUCT_SHORTNAME=Vexel Browser
+PRODUCT_INSTALLER_FULLNAME=Vexel Browser Installer
+PRODUCT_INSTALLER_SHORTNAME=Vexel Browser Installer
+COPYRIGHT=Copyright 2026 Vexel Authors. All rights reserved.
+MAC_BUNDLE_ID=io.vexel.browser
+MAC_CREATOR_CODE=VXBR
+MAC_TEAM_ID=

@@ -30,6 +30,7 @@ import {
 } from "./profileMeta";
 import type { ProfileLocalMeta, ProfileTemplate } from "./profileMeta";
 import { Account } from "./pages/Account";
+import { BrandMark } from "./components/BrandMark";
 import { Bookmarks } from "./pages/Bookmarks";
 import type { BookmarkInitialChoice } from "./pages/Bookmarks";
 import { Extensions } from "./pages/Extensions";
@@ -736,8 +737,11 @@ export function App() {
         <div>
           <div className="brand-row">
             <div className="brand-mark">
-              <div className="brand-icon" aria-hidden="true">V</div>
-              <span className="brand-name" lang="en">Vanta</span>
+              <BrandMark />
+              <div className="brand-copy">
+                <span className="brand-name" lang="en">Vexel</span>
+                <span className="brand-sub">棱境</span>
+              </div>
             </div>
             <button
               type="button"

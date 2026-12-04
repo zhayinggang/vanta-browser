@@ -25,6 +25,24 @@ pnpm dev
 
 在「设置与诊断 → AI 工具授权（MCP）」勾选环境和权限，生成并复制配置至本机 AI 客户端。保持 Vanta 运行即可通过 stdio 查询环境、启动或关闭选中的环境及同步书签。配置内含本次授权密钥，变更权限后使用新生成的配置。[服务器隔离、MCP 工具和验收方案](docs/design/desktop-server-mcp.md)
 
+## Git 标签打包
+
+`Package Vanta` 在推送新 Git 标签时打包。将工作流提交到要打标签的版本，再运行 `git tag v0.1.0` 和 `git push origin v0.1.0`。构建成功后在 GitHub 的 **Actions → Package Vanta → 对应标签运行 → Artifacts** 下载。
+
+| 平台 | 包和启动方式 |
+| --- | --- |
+| Windows x64 | 运行 `vanta-windows-x64-setup.exe`，安装后从开始菜单打开 Vanta。免安装版可解压 `vanta-windows-x64.zip`，双击 `Start Vanta.cmd`。两个包均含管理端、Daemon 和定制 Chromium。 |
+| macOS arm64 | 打开 `vanta-macos-arm64.dmg`，把 `Vanta.app` 拖入「应用程序」。也可解压 `vanta-macos-arm64.zip`。应用内含管理端、Daemon 和定制 Chromium。 |
+| Android arm64 | 安装 `vanta-android-arm64.apk` 和同签的 `vanta-chromium-arm64.apk`。`vanta-android-arm64.aab` 用于分发宿主管理端。 |
+
+工作流使用自托管 runner。为 Windows x64、macOS arm64、Linux x64 各注册一台并加上 `vanta-release` 标签。每台 runner 的 `CHROMIUM_SRC` 指向 Vanta 工作区外的独立 Chromium `src` 目录，按[内核构建指南](docs/design/chromium-patch-guide.md#同步应用和升级)同步到项目固定提交并完成构建依赖安装。保留 `src/out/vanta-release` 可用于增量编译。更新固定提交时，同步各 runner 的源码和依赖。
+
+- 所有 runner 需要 Python 3、Git 和 PATH 中的 `depot_tools` 工具。桌面 runner 还需要仓库要求的 Node.js、pnpm、Rust 与原生工具链。Windows 使用 Git Bash、Visual Studio 和 Windows SDK。安装 Inno Setup 6.3 或更高版本，并将 `ISCC.exe` 加入 Windows runner 的 PATH。
+- Linux runner 的 `.gclient` 配置 `target_os = ['android']`。安装 JDK 17、Android SDK 36 和 Build Tools 36.0.0，设置 `ANDROID_HOME`、`ANDROID_NDK_HOME`，并执行 `rustup target add aarch64-linux-android`。
+- 在 GitHub Actions Secrets 中配置 `VANTA_ANDROID_RELEASE_KEYSTORE_BASE64`（发布 keystore 的 Base64 内容）、`VANTA_ANDROID_RELEASE_KEY_ALIAS`、`VANTA_ANDROID_RELEASE_STORE_PASSWORD` 和 `VANTA_ANDROID_RELEASE_KEY_PASSWORD`。Android 宿主 `versionCode` 取该工作流运行编号，覆盖升级需沿用同一个签名证书。
+
+Windows、macOS 产物用于试用，Windows 正式代码签名和 macOS Developer ID 签名、公证见 [T-406](docs/DEV_PLAN.md#phase-4--桌面-chromium-patch-队列)。
+
 ## 目录和契约
 
 | 目录 | 内容 |

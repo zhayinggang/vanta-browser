@@ -15,6 +15,10 @@
 /.mcp.json
 /desktop/.mcp.json
 *.mcp.local.json
+/.runner
+/.credentials
+/.credentials_rsaparams
+/_diag/
 *.key
 *.pem
 *.p8
@@ -72,6 +76,10 @@ desktop/test-results/
 desktop/playwright-report/
 desktop/daemon/target/
 /dist-package/
+vanta-macos-*.dmg
+vanta-macos-*.zip
+vanta-windows-*.zip
+vanta-windows-*-setup.exe
 server/bin/
 mobile/android/.gradle/
 mobile/android/local.properties

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <!-- Vexel Faceted Split Prism Foreground -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M128,60L188,94L128,128L68,94Z" />
+    <path
+        android:fillColor="#FFE4E6"
+        android:fillAlpha="0.86"
+        android:pathData="M68,104L122,135L122,196L68,165Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.42"
+        android:pathData="M188,104L134,135L134,196L188,165Z" />
+</vector>

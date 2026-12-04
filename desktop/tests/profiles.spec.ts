@@ -44,7 +44,7 @@ test("cloud profiles saved in the editor stay out of the signed-out environment 
   await expect(cloud).toBeVisible();
   await page.getByRole("button", { name: "账号与安全" }).click();
   await page.getByRole("button", { name: "退出登录" }).click();
-  await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "登录 Vexel" })).toBeVisible();
   await page.getByRole("navigation").getByRole("button", { name: /^指纹环境/ }).click();
   await expect(page.getByText("本地默认隔离环境", { exact: true })).toBeVisible();
   await expect(cloud).toHaveCount(0);
@@ -143,7 +143,7 @@ test("T-303: profile CRUD, template apply, proxy/fingerprint validation & prefil
   await page.locator("#ed-port").fill("8081");
   await page.locator("#ed-pass").fill("secret-pass");
   await page.getByRole("tab", { name: "2. 内核指纹维度" }).click();
-  await page.getByLabel("自定义 Vanta 产品标识 UA 与 Client Hints（主文档 / iframe / Worker 一致）").check();
+  await page.getByLabel("自定义 Vexel 产品标识 UA 与 Client Hints（主文档 / iframe / Worker 一致）").check();
   await page.locator("#ed-ua-ver").fill("1.3.0");
   await page.locator("#ed-font-mode").selectOption("allowlist");
   await page.locator("#ed-font-list").fill("Helvetica, Menlo");

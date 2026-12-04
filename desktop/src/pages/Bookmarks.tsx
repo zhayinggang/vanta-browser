@@ -24,7 +24,7 @@ const LOCAL_TREE_ITEMS = [
 ];
 
 const CLOUD_TREE_ITEMS = [
-  { id: "cloud-1", root: "bar", title: "Vanta 控制台 · 生产集群", origin: "云端" },
+  { id: "cloud-1", root: "bar", title: "Vexel 控制台 · 生产集群", origin: "云端" },
   { id: "cloud-2", root: "other", title: "团队常用工具清单", origin: "云端" },
 ];
 

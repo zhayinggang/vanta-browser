@@ -425,7 +425,7 @@ export function validateAndBuildRuntime(input: {
       return {
         ok: false,
         tab: "fingerprint",
-        message: "Vanta 产品版本号须为 1–4 段数字（如 1.2.0），且不超过 32 字节。",
+        message: "Vexel 产品版本号须为 1–4 段数字（如 1.2.0），且不超过 32 字节。",
       };
     }
     if (!Number.isInteger(major) || major < 1) {

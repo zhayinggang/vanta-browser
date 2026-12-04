@@ -4,31 +4,43 @@ cd "$(dirname "$0")/.."
 
 die() { echo "$*" >&2; exit 1; }
 
+verify=false
+android_only=false
 case "${1:-}" in
-    "") verify=false ;;
+    "") ;;
     --verify) verify=true ;;
-    *) die "Usage: $0 [--verify]" ;;
+    --android-only) android_only=true ;;
+    *) die "Usage: $0 [--verify | --android-only]" ;;
 esac
-test "$#" -le 1 || die "Usage: $0 [--verify]"
-test "$(uname -s)" = Darwin || die "Packaging both iOS slices requires macOS with Xcode."
-command -v xcodebuild >/dev/null || die "Install Xcode and select its developer directory."
+test "$#" -le 1 || die "Usage: $0 [--verify | --android-only]"
 command -v rustup >/dev/null || die "Install the Rust targets via rustup."
 
 android=aarch64-linux-android
 device=aarch64-apple-ios
 simulator=aarch64-apple-ios-sim
+targets=$android
+if ! "$android_only"; then
+    test "$(uname -s)" = Darwin || die "Packaging both iOS slices requires macOS with Xcode."
+    command -v xcodebuild >/dev/null || die "Install Xcode and select its developer directory."
+    targets="$android $device $simulator"
+fi
 installed=$(rustup target list --installed)
-for target in "$android" "$device" "$simulator"; do
+for target in $targets; do
     printf '%s\n' "$installed" | grep -Fxq "$target" || die "Install the missing Rust target with 'rustup target add $target'."
 done
 
+case "$(uname -s):$(uname -m)" in
+    Darwin:*) ndk_host=darwin-x86_64; default_sdk="$HOME/Library/Android/sdk" ;;
+    Linux:x86_64) ndk_host=linux-x86_64; default_sdk="$HOME/Android/Sdk" ;;
+    *) die "Use macOS or Linux x64 to build the Android SDK." ;;
+esac
 ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
-sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$default_sdk}}
 if [ -z "$ndk" ] && [ -d "$sdk/ndk" ]; then
     ndk=$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 fi
 [ -n "$ndk" ] || die "Install the Android NDK or set ANDROID_NDK_HOME."
-ndk_bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+ndk_bin="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin"
 android_clang="$ndk_bin/aarch64-linux-android29-clang"
 test -x "$android_clang" || die "Missing Android API 29 ARM64 compiler under ANDROID_NDK_HOME."
 test -x "$ndk_bin/llvm-ar" || die "The Android NDK LLVM archiver is missing."
@@ -56,7 +68,7 @@ android_lib="$package/android/jniLibs/arm64-v8a/libvanta_core.so"
 kotlin_dir="$package/android/kotlin/uniffi/vanta_core"
 xcframework="$package/ios/VantaCore.xcframework"
 headers="$scratch/headers"
-mkdir -p "$(dirname "$android_lib")" "$kotlin_dir" "$package/ios" "$headers"
+mkdir -p "$(dirname "$android_lib")" "$kotlin_dir"
 
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_clang" \
     CC_aarch64_linux_android="$android_clang" AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
@@ -64,20 +76,23 @@ CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_clang" \
 cp "$CARGO_TARGET_DIR/$android/release/libvanta_core.so" "$android_lib"
 cp "$bindings/uniffi/vanta_core/vanta_core.kt" "$kotlin_dir/"
 
-ios_min=16.0
-iphoneos=$(xcrun --sdk iphoneos --show-sdk-path)
-iphonesimulator=$(xcrun --sdk iphonesimulator --show-sdk-path)
-SDKROOT="$iphoneos" IPHONEOS_DEPLOYMENT_TARGET="$ios_min" \
-    cargo build --locked --release --target "$device" --lib
-SDKROOT="$iphonesimulator" IPHONEOS_DEPLOYMENT_TARGET="$ios_min" \
-    cargo build --locked --release --target "$simulator" --lib
-cp "$bindings/vanta_coreFFI.h" "$headers/"
-cp "$bindings/vanta_coreFFI.modulemap" "$headers/module.modulemap"
-cp "$bindings/vanta_core.swift" "$package/ios/"
-xcodebuild -create-xcframework \
-    -library "$CARGO_TARGET_DIR/$device/release/libvanta_core.a" -headers "$headers" \
-    -library "$CARGO_TARGET_DIR/$simulator/release/libvanta_core.a" -headers "$headers" \
-    -output "$xcframework"
+if ! "$android_only"; then
+    mkdir -p "$package/ios" "$headers"
+    ios_min=16.0
+    iphoneos=$(xcrun --sdk iphoneos --show-sdk-path)
+    iphonesimulator=$(xcrun --sdk iphonesimulator --show-sdk-path)
+    SDKROOT="$iphoneos" IPHONEOS_DEPLOYMENT_TARGET="$ios_min" \
+        cargo build --locked --release --target "$device" --lib
+    SDKROOT="$iphonesimulator" IPHONEOS_DEPLOYMENT_TARGET="$ios_min" \
+        cargo build --locked --release --target "$simulator" --lib
+    cp "$bindings/vanta_coreFFI.h" "$headers/"
+    cp "$bindings/vanta_coreFFI.modulemap" "$headers/module.modulemap"
+    cp "$bindings/vanta_core.swift" "$package/ios/"
+    xcodebuild -create-xcframework \
+        -library "$CARGO_TARGET_DIR/$device/release/libvanta_core.a" -headers "$headers" \
+        -library "$CARGO_TARGET_DIR/$simulator/release/libvanta_core.a" -headers "$headers" \
+        -output "$xcframework"
+fi
 
 if "$verify"; then
     "$ndk_bin/llvm-readelf" --file-header "$android_lib" > "$scratch/android-header"
@@ -122,6 +137,11 @@ if "$verify"; then
 fi
 
 out="$CARGO_TARGET_DIR/mobile"
+if "$android_only"; then
+    mkdir -p "$out"
+    out="$out/android"
+    package="$package/android"
+fi
 if [ -e "$out" ]; then
     mv "$out" "$scratch/previous"
 fi
@@ -131,4 +151,4 @@ if ! mv "$package" "$out"; then
     fi
     die "Could not publish mobile artifacts to $out."
 fi
-echo "Packaged Android ARM64 and iOS XCFramework in $out"
+echo "Packaged mobile SDK in $out"

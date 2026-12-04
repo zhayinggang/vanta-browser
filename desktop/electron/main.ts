@@ -183,8 +183,10 @@ ipcMain.handle("vanta:uploadExtension", async (event, value: unknown, workspace?
 });
 
 function openWindow() {
+  const iconPath = join(__dirname, "../assets/vexel-console.png");
   window = new BrowserWindow({
     width: 1040, height: 720, minWidth: 360, minHeight: 440,
+    ...(existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: { preload: join(__dirname, "preload.js"), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

@@ -11,7 +11,9 @@
     <application
         android:name=".VantaApplication"
         android:allowBackup="false"
-        android:label="Vanta"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Vexel"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity

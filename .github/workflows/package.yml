@@ -1,0 +1,86 @@
+name: Package Vanta
+
+on:
+  push:
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    if: github.event.created && !github.event.deleted
+    name: ${{ matrix.artifact }}
+    runs-on: [self-hosted, vanta-release, '${{ matrix.os }}', '${{ matrix.arch }}']
+    timeout-minutes: 1440
+    env:
+      PYTHON: ${{ matrix.platform == 'windows' && 'python' || 'python3' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: Windows
+            arch: X64
+            artifact: vanta-windows-x64
+          - platform: macos
+            os: macOS
+            arch: ARM64
+            artifact: vanta-macos-arm64
+          - platform: android
+            os: Linux
+            arch: X64
+            artifact: vanta-android-arm64
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check Inno Setup on Windows
+        if: matrix.platform == 'windows'
+        run: command -v ISCC.exe
+
+      - name: Build pinned Chromium
+        env:
+          DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+        run: '"$PYTHON" chromium-patches/release/build.py ${{ matrix.platform }}'
+
+      - name: Build and package the desktop app
+        if: matrix.platform != 'android'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop build
+          cargo build --locked --release --manifest-path desktop/daemon/Cargo.toml --target-dir desktop/daemon/target
+          "$PYTHON" chromium-patches/release/package_desktop.py ${{ matrix.platform }}
+
+      - name: Build the Android SDK
+        if: matrix.platform == 'android'
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/core-sdk/target
+        run: sh core-sdk/scripts/package-mobile.sh --android-only
+
+      - name: Package and verify signed Android builds
+        if: matrix.platform == 'android'
+        env:
+          VANTA_ANDROID_VERSION_CODE: ${{ github.run_number }}
+          VANTA_ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.VANTA_ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          VANTA_ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.VANTA_ANDROID_RELEASE_KEY_ALIAS }}
+          VANTA_ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.VANTA_ANDROID_RELEASE_STORE_PASSWORD }}
+          VANTA_ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.VANTA_ANDROID_RELEASE_KEY_PASSWORD }}
+        run: bash mobile/android/package-release.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist-package/${{ matrix.artifact }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

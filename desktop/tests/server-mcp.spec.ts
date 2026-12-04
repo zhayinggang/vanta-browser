@@ -42,7 +42,7 @@ test("server switching and MCP grants through the production Electron window", a
         await expect(page.getByText("HTTPS 连接测试通过。")).toBeVisible();
         await page.getByRole("button", { name: "保存并连接" }).click();
         await expect(page.getByText(`当前服务器 ${origin}`)).toBeVisible();
-        await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "登录 Vexel" })).toBeVisible();
         await profiles.click();
         expect(await profileId.innerText()).not.toBe(localId);
         await settings.click();

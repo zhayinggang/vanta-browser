@@ -21,7 +21,7 @@ function DesktopRoot() {
   }, [attempt]);
   if (ready) return <App />;
   return <main className="main"><section className="card stack-md">
-    <p role="status">{failed ? "无法读取本地连接设置。" : "正在连接 Vanta…"}</p>
+    <p role="status">{failed ? "无法读取本地连接设置。" : "正在连接 Vexel…"}</p>
     {failed && <button className="btn btn-primary" onClick={() => { setFailed(false); retry(n => n + 1); }}>重新连接</button>}
   </section></main>;
 }

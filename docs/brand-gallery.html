@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原创浏览器品牌与 Logo 方案画廊（8 套）</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --subtle: #f1f3f6;
+      --ink-1: #0f172a;
+      --ink-2: #475569;
+      --ink-3: #94a3b8;
+      --line: rgba(15, 23, 42, 0.08);
+      --line-2: rgba(15, 23, 42, 0.15);
+      --shadow: 0 18px 44px -14px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(15, 23, 42, 0.06);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #080a0f;
+      --surface: #11141d;
+      --subtle: #181d29;
+      --ink-1: #f8fafc;
+      --ink-2: #94a3b8;
+      --ink-3: #64748b;
+      --line: rgba(255, 255, 255, 0.08);
+      --line-2: rgba(255, 255, 255, 0.16);
+      --shadow: 0 24px 56px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow-x: clip;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink-1);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button { font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
+    :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      padding: 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .topbar p { margin: 2px 0 0; font-size: 12px; color: var(--ink-2); }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+
+    .seg button {
+      padding: 5px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+
+    .seg button[aria-pressed="true"] {
+      background: var(--ink-1);
+      color: var(--surface);
+      font-weight: 600;
+    }
+
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 24px 80px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 22px;
+    }
+
+    .card {
+      background: var(--surface);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+      display: grid;
+      gap: 18px;
+      transition: transform 0.16s ease;
+    }
+
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-3);
+      background: var(--subtle);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    .name-en { font-size: 22px; font-weight: 750; letter-spacing: -0.03em; line-height: 1.15; }
+    .name-cn { font-size: 13px; color: var(--ink-2); font-weight: 600; margin-top: 2px; }
+    .desc { margin: 0; font-size: 13px; color: var(--ink-2); }
+
+    .showcase {
+      background: var(--subtle);
+      border-radius: 14px;
+      padding: 22px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .icon-col { display: grid; justify-items: center; gap: 7px; text-align: center; }
+    .icon-col small { font-size: 11px; color: var(--ink-2); font-weight: 500; }
+
+    .micro-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+
+    .micro-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .tab-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--subtle);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .swatches { display: flex; align-items: center; gap: 6px; }
+    .sw { width: 14px; height: 14px; border-radius: 999px; border: 1px solid var(--line-2); }
+
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>原创浏览器品牌与 Logo 方案画廊（8 套完全不同风格）</h1>
+      <p>每套均包含「管理端应用图标」+「定制浏览器内核图标」+「16px 标签页效果」，彻底去 Chrome 化。</p>
+    </div>
+    <div class="seg" role="group" aria-label="画布明暗">
+      <button aria-pressed="true" data-th="light">浅色画布</button>
+      <button aria-pressed="false" data-th="dark">深色画布</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="grid">
+      <!-- 01 · STRATA -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Strata</div>
+            <div class="name-cn">层界浏览器 · 叠层玻璃隔离</div>
+          </div>
+          <span class="num">01 / 等距叠层</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="s1-bg" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#131B2E"/><stop offset="1" stop-color="#090D16"/></linearGradient>
+                <linearGradient id="s1-top" x1="60" y1="56" x2="196" y2="128" gradientUnits="userSpaceOnUse"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#0284C7"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#s1-bg)"/>
+              <path d="M128 140L198 172L128 204L58 172L128 140Z" fill="#1E293B"/>
+              <path d="M128 100L198 132L128 164L58 132L128 100Z" fill="#0EA5E9" fill-opacity="0.55"/>
+              <path d="M128 56L198 88L128 120L58 88L128 56Z" fill="url(#s1-top)"/>
+            </svg>
+            <small>Strata 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="s1-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#0EA5E9"/><stop offset="1" stop-color="#0369A1"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#s1-br)"/>
+              <path d="M128 140L198 172L128 204L58 172L128 140Z" fill="#FFFFFF" fill-opacity="0.32"/>
+              <path d="M128 100L198 132L128 164L58 132L128 100Z" fill="#FFFFFF" fill-opacity="0.65"/>
+              <path d="M128 56L198 88L128 120L58 88L128 56Z" fill="#FFFFFF"/>
+            </svg>
+            <small>Strata Browser</small>
+          </div>
+        </div>
+        <p class="desc">三片悬浮等距玻璃菱片，一眼传达“多环境分层隔离、互不渗透”，科技感与空间纵深感极强。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><path d="M128 144L204 178L128 212L52 178L128 144Z" fill="#0284C7" fill-opacity="0.45"/><path d="M128 96L204 130L128 164L52 130L128 96Z" fill="#0EA5E9" fill-opacity="0.75"/><path d="M128 48L204 82L128 116L52 82L128 48Z" fill="#0284C7"/></svg>
+              Strata Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#0F172A"></span><span class="sw" style="background:#0EA5E9"></span><span class="sw" style="background:#38BDF8"></span></div>
+        </div>
+      </article>
+
+      <!-- 02 · KESTREL -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Kestrel</div>
+            <div class="name-cn">隼界浏览器 · 折纸双翼棱标</div>
+          </div>
+          <span class="num">02 / 锐利折面</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="k2-wing" x1="54" y1="60" x2="202" y2="196" gradientUnits="userSpaceOnUse"><stop stop-color="#FB923C"/><stop offset="1" stop-color="#EA580C"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#121318"/>
+              <path d="M56 76L124 128L56 180L88 180L156 128L88 76H56Z" fill="#F8FAFC"/>
+              <path d="M128 76L196 128L128 180L160 180L208 144V112L160 76H128Z" fill="url(#k2-wing)"/>
+            </svg>
+            <small>Kestrel 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="k2-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#F97316"/><stop offset="1" stop-color="#C2410C"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#k2-br)"/>
+              <path d="M56 76L124 128L56 180L88 180L156 128L88 76H56Z" fill="#FFFFFF"/>
+              <path d="M128 76L196 128L128 180L160 180L208 144V112L160 76H128Z" fill="#FFEDD5" fill-opacity="0.72"/>
+            </svg>
+            <small>Kestrel Browser</small>
+          </div>
+        </div>
+        <p class="desc">锐利前冲的双翼折面，极速轻盈、充满现代旗舰桌面软件气场，在深浅色任务栏上都极具视觉冲击力。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><path d="M40 64L120 128L40 192H84L164 128L84 64H40Z" fill="#0F172A"/><path d="M128 64L208 128L128 192H172L224 150V106L172 64H128Z" fill="#EA580C"/></svg>
+              Kestrel Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#121318"></span><span class="sw" style="background:#EA580C"></span><span class="sw" style="background:#FB923C"></span></div>
+        </div>
+      </article>
+
+      <!-- 03 · SILO -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Silo</div>
+            <div class="name-cn">境舱浏览器 · 博朗工业极简</div>
+          </div>
+          <span class="num">03 / 工业美学</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#1C1917"/>
+              <rect x="66" y="56" width="52" height="118" rx="26" fill="#FAFAF9"/>
+              <rect x="138" y="82" width="52" height="118" rx="26" fill="#44403C"/>
+              <circle cx="164" cy="110" r="14" fill="#F97316"/>
+            </svg>
+            <small>Silo 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#F5F5F4"/>
+              <rect x="17" y="17" width="222" height="222" rx="53" stroke="#D6D3D1" stroke-width="2"/>
+              <rect x="66" y="56" width="52" height="118" rx="26" fill="#1C1917"/>
+              <rect x="138" y="82" width="52" height="118" rx="26" fill="#E7E5E4"/>
+              <circle cx="164" cy="110" r="14" fill="#EA580C"/>
+            </svg>
+            <small>Silo Browser</small>
+          </div>
+        </div>
+        <p class="desc">灵感来自 Dieter Rams / Teenage Engineering 工业设计：两枚并行错位隔舱 + 一点信号橙，克制、高级、过目难忘。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><rect x="44" y="36" width="70" height="154" rx="35" fill="#1C1917"/><rect x="142" y="66" width="70" height="154" rx="35" fill="#A8A29E"/><circle cx="177" cy="102" r="20" fill="#EA580C"/></svg>
+              Silo Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#1C1917"></span><span class="sw" style="background:#F5F5F4"></span><span class="sw" style="background:#EA580C"></span></div>
+        </div>
+      </article>
+
+      <!-- 04 · MERIDIAN -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Meridian</div>
+            <div class="name-cn">经纬浏览器 · 全球切面罗盘</div>
+          </div>
+          <span class="num">04 / 全球格局</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="m4-g" x1="64" y1="64" x2="192" y2="192" gradientUnits="userSpaceOnUse"><stop stop-color="#34D399"/><stop offset="1" stop-color="#059669"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#0B1315"/>
+              <path d="M128 46L154 102L210 128L154 154L128 210L102 154L46 128L102 102L128 46Z" fill="#F8FAFC"/>
+              <path d="M128 46L154 102L210 128L128 128V46Z" fill="url(#m4-g)"/>
+              <path d="M128 210L102 154L46 128L128 128V210Z" fill="#059669" fill-opacity="0.55"/>
+            </svg>
+            <small>Meridian 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs>
+                <linearGradient id="m4-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#10B981"/><stop offset="1" stop-color="#047857"/></linearGradient>
+              </defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#m4-br)"/>
+              <path d="M128 46L154 102L210 128L154 154L128 210L102 154L46 128L102 102L128 46Z" fill="#FFFFFF"/>
+              <path d="M128 128L210 128L154 154L128 210V128Z" fill="#A7F3D0"/>
+            </svg>
+            <small>Meridian Browser</small>
+          </div>
+        </div>
+        <p class="desc">直击跨境多地区与多时区场景的四芒切面经纬星标，大气正统，极具成熟商业软件信任感。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><path d="M128 28L158 98L228 128L158 158L128 228L98 158L28 128L98 98L128 28Z" fill="#059669"/><path d="M128 28L158 98L228 128H128V28Z" fill="#34D399"/></svg>
+              Meridian Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#0B1315"></span><span class="sw" style="background:#059669"></span><span class="sw" style="background:#34D399"></span></div>
+        </div>
+      </article>
+
+      <!-- 05 · PRISM / CELL -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Vexel</div>
+            <div class="name-cn">棱境浏览器 · 切面晶体魔方</div>
+          </div>
+          <span class="num">05 / 立体棱柱</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#141419"/>
+              <polygon points="128,48 198,88 128,128 58,88" fill="#F8FAFC"/>
+              <polygon points="58,100 122,136 122,208 58,172" fill="#E11D48"/>
+              <polygon points="198,100 134,136 134,208 198,172" fill="#475569"/>
+            </svg>
+            <small>Vexel 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs><linearGradient id="v5-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#F43F5E"/><stop offset="1" stop-color="#BE123C"/></linearGradient></defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#v5-br)"/>
+              <polygon points="128,48 198,88 128,128 58,88" fill="#FFFFFF"/>
+              <polygon points="58,100 122,136 122,208 58,172" fill="#FFE4E6" fill-opacity="0.78"/>
+              <polygon points="198,100 134,136 134,208 198,172" fill="#FFFFFF" fill-opacity="0.38"/>
+            </svg>
+            <small>Vexel Browser</small>
+          </div>
+        </div>
+        <p class="desc">带精密缝隙的立体六边形棱柱，三面独立分割、永不粘连，绯红 + 象牙白对比醒目，极具独立品牌个性。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><polygon points="128,32 212,80 128,128 44,80" fill="#0F172A"/><polygon points="44,96 120,140 120,224 44,180" fill="#E11D48"/><polygon points="212,96 136,140 136,224 212,180" fill="#64748B"/></svg>
+              Vexel Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#141419"></span><span class="sw" style="background:#E11D48"></span><span class="sw" style="background:#F8FAFC"></span></div>
+        </div>
+      </article>
+
+      <!-- 06 · GRID / CADRE MATRIX -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Pane</div>
+            <div class="name-cn">窗格浏览器 · 瑞士精密矩阵</div>
+          </div>
+          <span class="num">06 / 瑞士网格</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#0F172A"/>
+              <rect x="58" y="58" width="62" height="62" rx="16" fill="#F8FAFC"/>
+              <rect x="136" y="58" width="62" height="62" rx="16" fill="#2563EB"/>
+              <rect x="58" y="136" width="62" height="62" rx="16" fill="#334155"/>
+              <rect x="136" y="136" width="62" height="62" rx="16" fill="#F8FAFC"/>
+            </svg>
+            <small>Pane 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs><linearGradient id="p6-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#2563EB"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#p6-br)"/>
+              <rect x="58" y="58" width="62" height="62" rx="16" fill="#FFFFFF"/>
+              <rect x="136" y="58" width="62" height="62" rx="16" fill="#93C5FD"/>
+              <rect x="58" y="136" width="62" height="62" rx="16" fill="#FFFFFF" fill-opacity="0.32"/>
+              <rect x="136" y="136" width="62" height="62" rx="16" fill="#FFFFFF"/>
+            </svg>
+            <small>Pane Browser</small>
+          </div>
+        </div>
+        <p class="desc">2×2 精密圆角窗格矩阵，直观表达“多开独立窗口”，极简、克制、零学习成本，像原生 macOS 生产力工具。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><rect x="36" y="36" width="84" height="84" rx="22" fill="#0F172A"/><rect x="136" y="36" width="84" height="84" rx="22" fill="#2563EB"/><rect x="36" y="136" width="84" height="84" rx="22" fill="#94A3B8"/><rect x="136" y="136" width="84" height="84" rx="22" fill="#0F172A"/></svg>
+              Pane Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#0F172A"></span><span class="sw" style="background:#2563EB"></span><span class="sw" style="background:#F8FAFC"></span></div>
+        </div>
+      </article>
+
+      <!-- 07 · APERTURE / HEX -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Oculus / Iris</div>
+            <div class="name-cn">瞳界浏览器 · 六角精密光圈</div>
+          </div>
+          <span class="num">07 / 精密光学</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#0D111C"/>
+              <polygon points="128,44 200,86 200,170 128,212 56,170 56,86" stroke="#F8FAFC" stroke-width="18" stroke-linejoin="round"/>
+              <polygon points="128,88 162,108 162,148 128,168 94,148 94,108" fill="#38BDF8"/>
+            </svg>
+            <small>Iris 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs><linearGradient id="i7-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#0284C7"/><stop offset="1" stop-color="#1E3A8A"/></linearGradient></defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#i7-br)"/>
+              <polygon points="128,44 200,86 200,170 128,212 56,170 56,86" stroke="#FFFFFF" stroke-width="18" stroke-linejoin="round"/>
+              <polygon points="128,88 162,108 162,148 128,168 94,148 94,108" fill="#BAE6FD"/>
+            </svg>
+            <small>Iris Browser</small>
+          </div>
+        </div>
+        <p class="desc">嵌套六边形精密光圈，刚柔并济、辨识度高，完全跳出传统圆形浏览器轮廓。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><polygon points="128,26 216,77 216,179 128,230 40,179 40,77" stroke="#0F172A" stroke-width="26" stroke-linejoin="round"/><polygon points="128,82 168,105 168,151 128,174 88,151 88,105" fill="#0284C7"/></svg>
+              Iris Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#0D111C"></span><span class="sw" style="background:#0284C7"></span><span class="sw" style="background:#38BDF8"></span></div>
+        </div>
+      </article>
+
+      <!-- 08 · MONOLITH / PORTAL -->
+      <article class="card">
+        <div class="card-top">
+          <div>
+            <div class="name-en">Monolith</div>
+            <div class="name-cn">墨界浏览器 · 建筑门扉拱窗</div>
+          </div>
+          <span class="num">08 / 黑金建筑</span>
+        </div>
+        <div class="showcase">
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="#09090B"/>
+              <rect x="60" y="56" width="38" height="144" rx="10" fill="#F8FAFC"/>
+              <rect x="158" y="56" width="38" height="144" rx="10" fill="#F8FAFC"/>
+              <rect x="112" y="88" width="32" height="80" rx="8" fill="#F59E0B"/>
+            </svg>
+            <small>Monolith 管理端</small>
+          </div>
+          <div class="icon-col">
+            <svg width="92" height="92" viewBox="0 0 256 256" fill="none">
+              <defs><linearGradient id="mo8-br" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse"><stop stop-color="#D97706"/><stop offset="1" stop-color="#92400E"/></linearGradient></defs>
+              <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#mo8-br)"/>
+              <rect x="60" y="56" width="38" height="144" rx="10" fill="#FFFFFF"/>
+              <rect x="158" y="56" width="38" height="144" rx="10" fill="#FFFFFF"/>
+              <rect x="112" y="88" width="32" height="80" rx="8" fill="#FEF3C7"/>
+            </svg>
+            <small>Monolith Browser</small>
+          </div>
+        </div>
+        <p class="desc">极简双柱门扉与悬浮琥珀金中轴，沉稳奢华，像顶级金融/安全软件的独立视觉标识。</p>
+        <div class="micro-row">
+          <div class="micro-group">
+            <span class="tab-chip">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="none"><rect x="38" y="38" width="52" height="180" rx="14" fill="#09090B"/><rect x="166" y="38" width="52" height="180" rx="14" fill="#09090B"/><rect x="108" y="78" width="40" height="100" rx="10" fill="#D97706"/></svg>
+              Monolith Browser
+            </span>
+          </div>
+          <div class="swatches"><span class="sw" style="background:#09090B"></span><span class="sw" style="background:#D97706"></span><span class="sw" style="background:#F59E0B"></span></div>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const btns = Array.from(document.querySelectorAll("[data-th]"));
+      btns.forEach(btn => btn.addEventListener("click", () => {
+        document.documentElement.setAttribute("data-theme", btn.dataset.th);
+        btns.forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+      }));
+    })();
+  </script>
+</body>
+</html>

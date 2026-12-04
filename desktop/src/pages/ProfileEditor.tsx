@@ -259,7 +259,7 @@ export function ProfileEditor({
         <div className="card-subtle">
           <div className="stat-label">UA 与字体白名单（已接实源）</div>
           <div>
-            {uaEnabled ? `Vanta/${uaProductVersion} (${uaPlatform})` : "原生 UA"} ·{" "}
+            {uaEnabled ? `Vexel/${uaProductVersion} (${uaPlatform})` : "原生 UA"} ·{" "}
             {fontMode === "native" ? "原生字体" : fontMode === "empty" ? "空白名单" : "自定义白名单"}
           </div>
         </div>
@@ -420,7 +420,7 @@ export function ProfileEditor({
                   checked={uaEnabled}
                   onChange={e => setUaEnabled(e.target.checked)}
                 />
-                <span>自定义 Vanta 产品标识 UA 与 Client Hints（主文档 / iframe / Worker 一致）</span>
+                <span>自定义 Vexel 产品标识 UA 与 Client Hints（主文档 / iframe / Worker 一致）</span>
               </label>
             </div>
 
