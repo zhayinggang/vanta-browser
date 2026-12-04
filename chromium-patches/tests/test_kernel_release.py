@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
@@ -19,6 +20,23 @@ class KernelReleaseTest(unittest.TestCase):
                 },
             },
         }
+
+    def test_branding_line_endings_do_not_change_inputs(self):
+        branding = kernel_release.PATCH_ROOT / "brand" / "BRANDING"
+        read_bytes = Path.read_bytes
+        lf = b"PRODUCT_FULLNAME=Test Chromium\nPRODUCT_SHORTNAME=Test Chromium\n"
+
+        def fingerprints(contents):
+            def read_with_branding(path):
+                return contents if path == branding else read_bytes(path)
+
+            with patch.object(Path, "read_bytes", read_with_branding):
+                return {
+                    platform: kernel_release.kernel_inputs(platform)
+                    for platform in kernel_release.PLATFORMS
+                }
+
+        self.assertEqual(fingerprints(lf), fingerprints(lf.replace(b"\n", b"\r\n")))
 
     def test_all_packages_only_registered_platforms(self):
         selection = kernel_release.matrix(self.catalog, "all")["include"]

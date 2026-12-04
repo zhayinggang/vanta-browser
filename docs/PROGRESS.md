@@ -1276,3 +1276,9 @@ T-408 保持 `[/]`。接下来先验收 macOS 托管打包。Android 需包含�
 归档往返复核保持 APK 字节一致。GitHub 的归档与清单 SHA-256 和本地一致，匿名下载的清单和归档范围响应与本地字节匹配。应用仓库登记其 Release 标签、归档 SHA-256 和 Android 内核输入指纹。`actionlint .github/workflows/package.yml`、`make test-patches`（27/27）、`make test-desktop` 和 `:app:testDebugUnitTest --rerun --offline --no-daemon`（26/26）通过。
 
 T-408 保持 `[/]`。Android 托管打包使用现有发布密钥，等待 GitHub Actions 的四项仓库级签名 Secrets 就绪后运行 `Package Vexel` 的 `android` 选项。Windows 继续等待 x64 `chrome.7z` 的发布和登记。
+
+## 2026-12-04 · T-408 统一品牌配置的指纹换行
+
+基于 `c731d91` 的跨平台文件名排序，在计算内核指纹前将 `BRANDING` 的 CRLF 归一为 LF。图标继续按原始字节计算。用 Git `core.autocrlf=true` 签出复验，macOS、Android 和 Windows 指纹都与修复前一致，已登记平台通过矩阵校验。
+
+换行回归用例在修复前失败、修复后通过。`actionlint .github/workflows/package.yml`、`make test-patches`（28/28）、`make test-desktop` 和 `git diff --check` 通过。T-408 保持 `[/]`，Windows 继续当前构建，待内核发布后登记并验收托管打包。
