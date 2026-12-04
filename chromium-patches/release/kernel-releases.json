@@ -5,6 +5,11 @@
       "tag": "kernel-159.0.8154.34-r1",
       "sha256": "b67fbb40285128399bdc9e676e5ece2d1950a76cf75b2141f2128724b7052d32",
       "inputs_sha256": "9d1adfcfe5f8a97c699d9ffec3a77abd2b99dea15c248a887795ebaf14bfeda2"
+    },
+    "android": {
+      "tag": "kernel-159.0.8154.34-android-arm64-r1",
+      "sha256": "cfb9e490debdd457d4d84fb27836d39d68a06108f2c0f837ec650f839d4051a2",
+      "inputs_sha256": "59e010e6044a714dc55d0600c15bf335393089a8866d9e113f95372763e10c1d"
     }
   }
 }

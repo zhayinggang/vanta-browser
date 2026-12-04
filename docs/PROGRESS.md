@@ -1268,3 +1268,11 @@ T-408 保持 `[/]`。在已将 Inno Setup 6.3 或更高版本的 `ISCC.exe` 加�
 | 第二次 macOS `workflow_dispatch` | 桌面构建和协议测试、Rust release 编译、内核结构校验通过。Xcode 16.4 要求将 `lipo` 输入文件放在 `-verify_arch` 前，已调整参数顺序并在本机实测 Electron 和 Daemon 的 arm64 校验。[第二次运行](https://github.com/zhayinggang/vanta-browser/actions/runs/47330308763) |
 
 T-408 保持 `[/]`。接下来先验收 macOS 托管打包。Android 需包含新版私库 CRX 的默认包 `org.chromium.chrome`，Windows 需 x64 `chrome.7z`，这两个平台发布并登记内核后继续对应托管打包和安装验收。
+
+## 2026-12-04 · T-408 发布并登记 Android 内核
+
+从已有构建目录取得默认包 `org.chromium.chrome` 的 Chromium 159.0.8154.34 arm64 APK。传输前后 SHA-256 一致，ZIP 完整性、APK v2 签名和 16 KB 对齐通过。`libchrome.so` 包含私库 CRX 实现，且与真机验收用的 v8 构建逐字节一致。公开附件仅含内核运行时和 JSON 校验清单。APK 内容未命中构建机路径和凭据检查规则。[Android 内核 Release](https://github.com/zhayinggang/vanta-kernels/releases/tag/kernel-159.0.8154.34-android-arm64-r1)
+
+归档往返复核保持 APK 字节一致。GitHub 的归档与清单 SHA-256 和本地一致，匿名下载的清单和归档范围响应与本地字节匹配。应用仓库登记其 Release 标签、归档 SHA-256 和 Android 内核输入指纹。`actionlint .github/workflows/package.yml`、`make test-patches`（27/27）、`make test-desktop` 和 `:app:testDebugUnitTest --rerun --offline --no-daemon`（26/26）通过。
+
+T-408 保持 `[/]`。Android 托管打包使用现有发布密钥，等待 GitHub Actions 的四项仓库级签名 Secrets 就绪后运行 `Package Vexel` 的 `android` 选项。Windows 继续等待 x64 `chrome.7z` 的发布和登记。

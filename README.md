@@ -35,7 +35,7 @@ pnpm dev
 | macOS arm64 | 打开 `vanta-macos-arm64.dmg`，把 `Vexel.app` 拖入「应用程序」。也可解压 `vanta-macos-arm64.zip`。应用内含管理端、Daemon 和定制 Chromium。 |
 | Android arm64 | 安装 `vanta-android-arm64.apk` 和同签的 `vanta-chromium-arm64.apk`。`vanta-android-arm64.aab` 用于分发宿主管理端。 |
 
-应用打包直接使用 [vanta-kernels Releases](https://github.com/zhayinggang/vanta-kernels/releases) 的内核。发布目录 [`kernel-releases.json`](chromium-patches/release/kernel-releases.json) 为每个平台锁定 Release 标签、归档 SHA-256 和内核输入指纹。首个 Release 已登记 macOS arm64。推送标签或选择 `all` 时，GitHub 托管 runner 下载已登记平台的附件，校验平台、Chromium 固定提交与摘要，再运行桌面协议测试或 Android JVM 测试并生成安装包。
+应用打包直接使用 [vanta-kernels Releases](https://github.com/zhayinggang/vanta-kernels/releases) 的内核。发布目录 [`kernel-releases.json`](chromium-patches/release/kernel-releases.json) 为每个平台锁定 Release 标签、归档 SHA-256 和内核输入指纹。已登记 macOS arm64 和 Android arm64。推送标签或选择 `all` 时，GitHub 托管 runner 下载已登记平台的附件，校验平台、Chromium 固定提交与摘要，再运行桌面协议测试或 Android JVM 测试并生成安装包。
 
 - 内核更新时，在对应原生环境按[内核构建指南](docs/design/chromium-patch-guide.md#同步应用和升级)准备固定源码，运行 `python3 chromium-patches/release/build.py <平台> --src <Chromium-src>`。可沿用 `src/out/vanta-release` 进行增量编译。用 `python3 chromium-patches/release/kernel_artifact.py pack <平台> --chromium-out <内核输出目录> --bundle .local/kernels/<新目录>` 在 Git 忽略的目录生成运行时归档和 JSON 清单。公开上传前检查归档内容和编译路径，排除签名密钥、用户数据和调试日志。
 - 把 `chromium.tar.gz` 和 `manifest.json` 作为新标签的 Release 附件上传，文件名分别用 `chromium-<平台>-<架构>.tar.gz` 和 `chromium-<平台>-<架构>.json`。平台和架构分别为 `windows-x64`、`macos-arm64`、`android-arm64`。把标签和归档 SHA-256 写入发布目录，并用 `python3 chromium-patches/release/kernel_release.py inputs <平台>` 取得核对后的输入指纹。采用新标签更新内核附件，应用和 SDK 自身的改动可沿用原有内核。
