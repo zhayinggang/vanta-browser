@@ -23,7 +23,8 @@ def kernel_inputs(platform):
     for path in files:
         digest.update(path.relative_to(PATCH_ROOT).as_posix().encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
-    for path in sorted((PATCH_ROOT / "brand").iterdir()):
+    # Path comparison is case-folded on Windows but ordinal on Linux.
+    for path in sorted((PATCH_ROOT / "brand").iterdir(), key=lambda path: path.name):
         if path.is_file() and (path.name == "BRANDING" or path.suffix in {".icns", ".ico", ".png"}):
             digest.update(path.relative_to(PATCH_ROOT).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
