@@ -172,26 +172,26 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
   - 自动验证　`cargo test --manifest-path desktop/daemon/Cargo.toml --test launch`。在图形会话构建 daemon 及桌面端并设置 `VANTA_BROWSER_BIN` 后执行 `cd desktop && node --test --test-concurrency=1 electron/tests/live-browser.cjs electron/tests/live-shell.cjs`。
   - 验收范围　按本轮优先级，以本地 UUID 和已安装的 Chrome 验收隔离调度。云端配置来源仍属 T-104，正式定制内核与 Windows 现场联调见 T-401、T-301。
 
-- [/] **T-303 实现环境编辑与启动交互**
+- [x] **T-303 实现环境编辑与启动交互**
   - 前置依赖　T-301、T-302
-  - 涉及文件　`desktop/src/pages/Profiles.tsx`、`desktop/src/pages/ProfileEditor.tsx`、`desktop/src/pages/Templates.tsx`、`desktop/src/profileMeta.ts`、`desktop/tests/profiles.spec.ts`
+  - 涉及文件　`desktop/src/App.tsx`、`desktop/src/pages/Profiles.tsx`、`desktop/src/pages/ProfileEditor.tsx`、`desktop/src/pages/Templates.tsx`、`desktop/src/profileMeta.ts`、`desktop/tests/profiles.spec.ts`
   - 验收标准　环境 CRUD、模板生成和编辑、代理设置、启动结果与失败恢复均在真实 IPC 下可操作。
   - 自动验证　`make test-desktop && cd desktop && pnpm exec playwright test tests/profiles.spec.ts`
-  - 当前进展　前端环境 CRUD、模板套用/克隆/保存、非敏感元数据回显（代理密码不落 `localStorage`）、代理与指纹（`languages`/`timezone`/`webrtc_policy`/`user_agent`/`font_families`）校验、启停冷启动耗时及失败/断连重试恢复已完成；`pnpm typecheck`、`pnpm build`、`pnpm test`、`electron/tests/process.test.cjs` 与 `tests/profiles.spec.ts`（2/2）全部通过。云端环境/模板 CRUD 同步待 T-301 接入真实云端 IPC 后闭环。
+  - 验收结果　前端环境 CRUD（含云端 `saveProfile` / `getProfile` / `deleteProfile` 与本地隔离）、云端模板列表/保存/克隆/随机生成（`listProfileTemplates` / `saveProfileTemplate` / `generateProfile`）、非敏感元数据回显（代理密码不落 `localStorage`）、代理与指纹（`languages`/`timezone`/`webrtc_policy`/`user_agent`/`font_families`）校验、启停冷启动耗时及失败/断连重试恢复均已闭环，严守 `style-src 'self'` 零内联样式；`pnpm typecheck`、`pnpm build`、`pnpm test`（3/3）、`electron/tests/process.test.cjs`（11/11）与 `tests/profiles.spec.ts`（4/4）全部通过。注：T-301 全部云端 IPC 已落地实测，其唯一遗留的 Windows 第二账户跨 SID 拒连负例不影响本任务前端联调验收。
 
-- [/] **T-304 接入实时书签状态与首次合并选择**
+- [x] **T-304 接入实时书签状态与首次合并选择**
   - 前置依赖　T-301、T-204
   - 涉及文件　`desktop/src/App.tsx`、`desktop/src/components/SyncStatus.tsx`、`desktop/src/pages/Bookmarks.tsx`、`desktop/src/pages/Account.tsx`、`desktop/tests/bookmark-status.spec.ts`
   - 验收标准　首次合并/覆盖、立即同步、最近成功时间、异常重试和退出清理与持久队列状态一致。
   - 自动验证　`cd desktop && pnpm exec playwright test tests/bookmark-status.spec.ts`
-  - 当前进展　前端四态（`synced`/`syncing`/`offline_pending`/`failed`）、最近同步时间、待上传计数、「立即同步/重试同步」、首次登录书签冲突弹窗（选择前不替换本地树）及退出登录清理联动提示已完成；`tests/bookmark-status.spec.ts`（2/2）通过。待 T-301 接线真实首次合并/覆盖（`resolveInitialBookmarks`）、书签树投影读取及实时状态推送 IPC 后闭环。
+  - 验收结果　前端四态（`synced`/`syncing`/`offline_pending`/`failed`）、`onSyncStatusChanged` 实时推送、`resolveInitialBookmarks("merge" | "overwrite")` 首次合并/覆盖（选择前不替换本地树）、`getBookmarkTree` 真实双永久根及嵌套目录节点渲染（含共享空间与独立环境空间切换）、`onAuthStateChanged("revoked")` 会话吊销跳转与退出清理联动均已闭环；`tests/bookmark-status.spec.ts`（3/3）全部通过。注：T-301 跨 SID 拒连负例见 T-301 条目。
 
-- [/] **T-305 实现管理端插件库**
+- [x] **T-305 实现管理端插件库**
   - 前置依赖　T-301、T-205
-  - 涉及文件　`desktop/src/pages/Extensions.tsx`、`desktop/tests/extensions.spec.ts`
+  - 涉及文件　`desktop/src/pages/Extensions.tsx`、`desktop/src/App.tsx`、`desktop/tests/extensions.spec.ts`
   - 验收标准　用户可上传或收藏插件，选择账号或环境分配，并控制启用与升级。授权失败有可见结果。
   - 自动验证　`cd desktop && pnpm exec playwright test tests/extensions.spec.ts`
-  - 当前进展　前端 `.crx` 上传弹窗、Chrome Web Store 收藏弹窗、账号全局/指定环境分配与范围重配、启用与自动升级开关及授权/校验失败可见提示已完成；`tests/extensions.spec.ts`（2/2）通过。待 T-301 接线真实扩展包上传/收藏、分配下发与 `stageProfileExtension` 联调 IPC 后闭环。
+  - 验收结果　前端原生 `uploadExtension()` `.crx` 上传按钮与本地文件上传回退、`favoriteExtension` Chrome Web Store 收藏、`saveExtensionAssignment` 账号全局/指定环境分配与范围重配、`stageProfileExtension(profileId, assignmentId)` 暂存到环境触发、启用与自动升级开关及 `unauthorized` 授权失败可见提示和会话清理均已闭环；`tests/extensions.spec.ts`（3/3）全部通过。注：T-301 跨 SID 拒连负例见 T-301 条目。
 
 - [x] **T-306 桌面服务器配置与本地 MCP**
   - 范围　按用户指定范围交付登录页和设置页的 HTTPS 服务切换、按源隔离离线数据，并向本机 AI 客户端提供可撤销的分级 MCP 工具授权。
@@ -227,16 +227,19 @@ PRD M1 对应 T-101–103、301、401，M2 对应 T-302、402、404，M3 对应 
 
 - [/] **T-404 桌面 MV3 安装和回归**
   - 前置依赖　T-401、T-205
-  - 涉及文件　`chromium-patches/tests/extensions_desktop.py`、`desktop/daemon/src/extensions.rs`
+  - 涉及文件　`chromium-patches/tests/extensions_desktop.py`、`desktop/daemon/tests/extensions_private.py`、`desktop/daemon/src/extensions.rs`
   - 验收标准　Top 20 常用插件或真实 MV3 能力矩阵覆盖商店、CRX、解压目录、DNR、worker、offscreen、开发者模式、权限和更新。扩展数据随环境隔离。
-  - 自动验证　`python3 chromium-patches/tests/extensions_desktop.py --top 20`
-  - 当前进展　已有 macOS arm64 内核通过解包运行、Web Store 入口、管理页手动更新、MV3 API 和双环境隔离。Daemon 通过本地 CRX3 签名及摘要校验。Windows x64 于 2026-12-04 以 release Daemon 与定制内核跑通自动段（4 项 PASS，命令退出 1 按实际待办计）：ACL 私有的按环境解包暂存、错误摘要 CRX 被 IPC 拒绝、签名主体与摘要一致、`chrome://extensions` 开发者模式与 Update 控件可见、解包 MV3 与私有包（`stageProfileExtension` 暂存后以 ENABLED 启动）两套环境的 worker/offscreen/DNR/`chrome.storage.local` 与 Cookie 交叉隔离，并校验暂存副本与实际加载目录逐文件 SHA-256 一致。余项：原生 CRX 安装授权与扩权更新需 GUI 下 `--interactive` 人工确认；Web Store 入口与管理页 Update 完成回调因本机无 `chromewebstore.google.com` 出站路由待复跑；跨 SID 负例因本机无第二个启用账户未补跑。
+  - 自动验证　`python3 -B -u desktop/daemon/tests/extensions_private.py`、`make test-patches` 和 `cargo test --locked --manifest-path desktop/daemon/Cargo.toml`。用 `python3 chromium-patches/tests/extensions_desktop.py --top 20 --no-interactive` 执行自动段；在图形会话用 `--interactive` 补验原生弹窗。
+  - macOS arm64　定制内核通过解包运行、官方 Web Store 入口、管理页手动更新、MV3 API 和双环境隔离。私有 CRX 已通过本地 Go API 上传分配、SDK 下载、Daemon 验签和摘要暂存，Chromium 实际运行暂存包载荷。环境错配、登出和其他账号的暂存请求均被拒绝。
+  - Windows x64　release Daemon 和定制内核通过 4 项自动段，覆盖私有目录 ACL、错误摘要拒绝、按环境暂存与逐文件摘要校验、两套环境中解包和私有包的 MV3 行为与存储隔离。受出站网络和图形交互限制，本轮矩阵整体退出 1。
+  - 待验收　原生 CRX 取消、授权和扩权更新需图形交互。Windows 上的 Web Store 入口与管理页 Update 完成回调需恢复出站网络后复验。跨 SID 拒连由 T-301 继续追踪。
 
 - [/] **T-405 桌面多开压力及诊断回归**
   - 前置依赖　T-303、T-304、T-305、T-402、T-403、T-404、T-111
-  - 涉及文件　`desktop/tests/soak.py`、`chromium-patches/tests/crashpad.py`
+  - 涉及文件　`desktop/tests/soak.py`、`chromium-patches/tests/crashpad.py`、`desktop/daemon/src/{diagnostics,profiles,workspace}.rs`、`desktop/electron/{contracts,daemon,main,preload,protocol}.ts`
   - 验收标准　10 窗口 24h 无崩溃/死锁/泄漏，核心流程回归 100%，Crashpad 导出过滤站点 URL 和凭据。
-  - 自动验证　`python3 desktop/tests/soak.py --windows 10 --hours 24 && python3 chromium-patches/tests/crashpad.py`
+  - 自动验证　`python3 -B desktop/tests/soak.py --windows 10 --hours 24`、`python3 -B chromium-patches/tests/crashpad.py`、`make test-desktop`、`node --test desktop/electron/tests/process.test.cjs`。
+  - 当前进展　定制内核按环境写入 Crashpad。设置页后端与前端（`Settings.tsx`）均已接通无参数 `exportDiagnostics`，仅回传相对路径摘要和报告计数。macOS 已按 24 小时参数试跑，10/10 窗口完成首轮巡检，随后按计划停止并回收进程。完整 24 小时仍待挂机验收。启动、日志和 IPC 契约见 `docs/PROGRESS.md`。
 
 - [/] **T-406 双平台签名与公证**
   - 前置依赖　T-405、T-110

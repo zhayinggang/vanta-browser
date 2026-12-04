@@ -1,8 +1,8 @@
 import { storageKey } from "../storage";
 import { useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { invoke, invokeData } from "../ipc";
-import type { ProfileSummary, Snapshot } from "../ipc";
+import { invoke, invokeData, SessionError } from "../ipc";
+import type { ExtensionPackage, ProfileSummary, Snapshot, StagedExtension } from "../ipc";
 
 export interface ExtensionItem {
   id: string;
@@ -24,6 +24,7 @@ interface Props {
   profiles: ProfileSummary[];
   busy: boolean;
   onVerifyAuth(): Promise<{ ok: boolean; error?: string }>;
+  onSessionExpired?(): void;
   onLogin(): void;
   onNotify(message: string): void;
 }
@@ -118,6 +119,7 @@ export function Extensions({
   profiles,
   busy,
   onVerifyAuth,
+  onSessionExpired,
   onLogin,
   onNotify,
 }: Props) {
@@ -126,6 +128,12 @@ export function Extensions({
   const [pageError, setPageError] = useState("");
   const [modal, setModal] = useState<"crx" | "store" | null>(null);
   const [scopeEditing, setScopeEditing] = useState<ExtensionItem | null>(null);
+  const [stageTarget, setStageTarget] = useState<ExtensionItem | null>(null);
+  const [stageProfileId, setStageProfileId] = useState("");
+  const [staging, setStaging] = useState(false);
+  const [stagedMap, setStagedMap] = useState<
+    Record<string, { profileId: string; staged: StagedExtension }>
+  >({});
 
   // Shared modal form state
   const [modalError, setModalError] = useState("");
@@ -133,6 +141,8 @@ export function Extensions({
   const [extVersion, setExtVersion] = useState("1.0.0");
   const [crxFileName, setCrxFileName] = useState("");
   const [crxSha256, setCrxSha256] = useState("");
+  const [uploadedPkg, setUploadedPkg] = useState<ExtensionPackage | null>(null);
+  const [uploadingNative, setUploadingNative] = useState(false);
   const [storeInput, setStoreInput] = useState("");
   const [assignment, setAssignment] = useState<"account_global" | "profile_specific">("account_global");
   const [selectedProfileIds, setSelectedProfileIds] = useState<string[]>([]);
@@ -152,6 +162,7 @@ export function Extensions({
     setExtVersion("1.0.0");
     setCrxFileName("");
     setCrxSha256("");
+    setUploadedPkg(null);
     setStoreInput("");
     setAssignment("account_global");
     setSelectedProfileIds([]);
@@ -169,6 +180,40 @@ export function Extensions({
     setAssignment(ext.assignment);
     setSelectedProfileIds(ext.profileIds);
     setScopeEditing(ext);
+  }
+
+  function openStageModal(ext: ExtensionItem) {
+    setModalError("");
+    setPageError("");
+    setStageProfileId(ext.profileIds[0] ?? profiles[0]?.id ?? "");
+    setStageTarget(ext);
+  }
+
+  async function handleNativeUpload() {
+    if (!window.vanta?.uploadExtension) return;
+    setModalError("");
+    const auth = await onVerifyAuth();
+    if (!auth.ok) {
+      setModalError(auth.error ?? "授权校验失败，请先登录自建账号后重试。");
+      return;
+    }
+    setUploadingNative(true);
+    try {
+      const { data: pkg } = await invokeData(api => api.uploadExtension());
+      setUploadedPkg(pkg);
+      setCrxFileName(`${pkg.crxId}.crx`);
+      setExtVersion(pkg.version || "1.0.0");
+      setCrxSha256(pkg.sha256 || "");
+      if (!extName.trim()) {
+        setExtName(`私有扩展 ${pkg.crxId.slice(0, 8)}`);
+      }
+      onNotify(`已通过原生通道上传 .crx 扩展包（v${pkg.version}）`);
+    } catch (e) {
+      if (e instanceof SessionError) onSessionExpired?.();
+      setModalError(e instanceof Error ? e.message : "原生上传 .crx 扩展包失败。");
+    } finally {
+      setUploadingNative(false);
+    }
   }
 
   function toggleProfileId(id: string) {
@@ -215,22 +260,29 @@ export function Extensions({
     let fileName: string | undefined;
 
     if (modal === "crx") {
-      if (!crxFileName || !crxFileName.toLowerCase().endsWith(".crx")) {
-        setModalError("请选择有效的 .crx 扩展包文件（仅支持签名后的 .crx）。");
-        return;
+      if (uploadedPkg) {
+        crxId = uploadedPkg.crxId;
+        version = uploadedPkg.version || version;
+        sha256 = uploadedPkg.sha256 || undefined;
+        fileName = crxFileName || `${uploadedPkg.crxId}.crx`;
+      } else {
+        if (!crxFileName || !crxFileName.toLowerCase().endsWith(".crx")) {
+          setModalError("请选择有效的 .crx 扩展包文件（仅支持签名后的 .crx）。");
+          return;
+        }
+        if (!VERSION_RE.test(version)) {
+          setModalError("请填写规范的扩展版本号（如 1.0.0）。");
+          return;
+        }
+        const cleanSha = crxSha256.trim();
+        if (cleanSha && !SHA256_RE.test(cleanSha)) {
+          setModalError("SHA-256 摘要须为 64 位十六进制字符，或留空由服务端计算。");
+          return;
+        }
+        crxId = syntheticCrxId(`${crxFileName}:${version}`);
+        sha256 = cleanSha || undefined;
+        fileName = crxFileName;
       }
-      if (!VERSION_RE.test(version)) {
-        setModalError("请填写规范的扩展版本号（如 1.0.0）。");
-        return;
-      }
-      const cleanSha = crxSha256.trim();
-      if (cleanSha && !SHA256_RE.test(cleanSha)) {
-        setModalError("SHA-256 摘要须为 64 位十六进制字符，或留空由服务端计算。");
-        return;
-      }
-      crxId = syntheticCrxId(`${crxFileName}:${version}`);
-      sha256 = cleanSha || undefined;
-      fileName = crxFileName;
     } else {
       const parsedId = extractStoreExtensionId(storeInput);
       if (!parsedId) {
@@ -255,6 +307,7 @@ export function Extensions({
         version = pkg.version || version;
         sha256 = pkg.sha256 || sha256;
       } catch (e) {
+        if (e instanceof SessionError) onSessionExpired?.();
         setModalError(e instanceof Error ? e.message : "收藏扩展失败。");
         return;
       }
@@ -276,6 +329,7 @@ export function Extensions({
         );
         remoteAssignmentId = saved.id;
       } catch (e) {
+        if (e instanceof SessionError) onSessionExpired?.();
         setModalError(e instanceof Error ? e.message : "保存云端扩展分配失败。");
         return;
       }
@@ -325,11 +379,35 @@ export function Extensions({
 
     const targetId = scopeEditing.id;
     const targetName = scopeEditing.name;
+    let nextId = targetId;
+    if (window.vanta?.saveExtensionAssignment) {
+      try {
+        const targetProfileId =
+          assignment === "profile_specific" ? (selectedProfileIds[0] ?? null) : null;
+        const { data: saved } = await invokeData(api =>
+          api.saveExtensionAssignment({
+            id: scopeEditing.id,
+            crxId: scopeEditing.crxId,
+            version: scopeEditing.version,
+            scope: assignment === "account_global" ? "global" : "profile",
+            targetProfileId,
+            enabled: scopeEditing.enabled,
+            autoUpdate: scopeEditing.autoUpgrade,
+          })
+        );
+        nextId = saved.id || targetId;
+      } catch (e) {
+        if (e instanceof SessionError) onSessionExpired?.();
+        setModalError(e instanceof Error ? e.message : "同步云端扩展分配范围失败。");
+        return;
+      }
+    }
     updateItems(prev =>
       prev.map(item =>
         item.id === targetId
           ? {
               ...item,
+              id: nextId,
               assignment,
               profileIds: assignment === "profile_specific" ? [...selectedProfileIds] : [],
             }
@@ -342,6 +420,44 @@ export function Extensions({
         assignment === "account_global" ? "账号全局" : `指定 ${selectedProfileIds.length} 个环境`
       }`
     );
+  }
+
+  async function handleStageSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!stageTarget) return;
+    setModalError("");
+    if (!stageProfileId) {
+      setModalError("请选择要暂存的目标环境。");
+      return;
+    }
+    const auth = await onVerifyAuth();
+    if (!auth.ok) {
+      setModalError(auth.error ?? "授权校验失败，无法暂存扩展到目标环境。");
+      return;
+    }
+    if (!window.vanta?.stageProfileExtension) {
+      setModalError("本地守护进程暂未提供扩展暂存接口。");
+      return;
+    }
+    setStaging(true);
+    try {
+      const { data: staged } = await invokeData(api =>
+        api.stageProfileExtension(stageProfileId, stageTarget.id)
+      );
+      setStagedMap(prev => ({
+        ...prev,
+        [stageTarget.id]: { profileId: stageProfileId, staged },
+      }));
+      const profileName = profileNameMap.get(stageProfileId) ?? stageProfileId.slice(0, 8);
+      const targetName = stageTarget.name;
+      setStageTarget(null);
+      onNotify(`已将「${targetName}」暂存至环境「${profileName}」（${staged.kind} · v${staged.version}）`);
+    } catch (e) {
+      if (e instanceof SessionError) onSessionExpired?.();
+      setModalError(e instanceof Error ? e.message : "暂存扩展到环境失败。");
+    } finally {
+      setStaging(false);
+    }
   }
 
   async function toggleField(ext: ExtensionItem, field: "enabled" | "autoUpgrade") {
@@ -367,6 +483,7 @@ export function Extensions({
           })
         );
       } catch (e) {
+        if (e instanceof SessionError) onSessionExpired?.();
         setPageError(e instanceof Error ? e.message : "同步云端扩展策略失败。");
         return;
       }
@@ -386,6 +503,7 @@ export function Extensions({
       try {
         await invoke(api => api.deleteExtensionAssignment(ext.id));
       } catch (e) {
+        if (e instanceof SessionError) onSessionExpired?.();
         setPageError(e instanceof Error ? e.message : "取消云端扩展分配失败。");
         return;
       }
@@ -531,8 +649,23 @@ export function Extensions({
                     <span className={`badge ${ext.assignment === "account_global" ? "ok" : "warn"}`}>
                       {ext.assignment === "account_global" ? "账号全局" : "指定环境"}
                     </span>
+                    {stagedMap[ext.id] && (
+                      <span className="badge ok">
+                        已暂存 · {profileNameMap.get(stagedMap[ext.id].profileId) ?? stagedMap[ext.id].profileId.slice(0, 8)}（v{stagedMap[ext.id].staged.version}）
+                      </span>
+                    )}
                   </div>
                   <div className="actions-row">
+                    {window.vanta?.stageProfileExtension && (
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        disabled={busy || profiles.length === 0}
+                        onClick={() => openStageModal(ext)}
+                      >
+                        暂存到环境
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -594,6 +727,26 @@ export function Extensions({
 
               {modal === "crx" ? (
                 <>
+                  {window.vanta?.uploadExtension && (
+                    <div className="field">
+                      <label>原生通道上传（校验签名与 SHA-256 并入私有包库）</label>
+                      <div className="actions-row">
+                        <button
+                          type="button"
+                          className="btn btn-subtle btn-sm"
+                          disabled={busy || uploadingNative}
+                          onClick={() => void handleNativeUpload()}
+                        >
+                          {uploadingNative ? "上传验签中…" : "通过原生文件框上传 .crx"}
+                        </button>
+                        {uploadedPkg && (
+                          <span className="badge ok mono">
+                            已上传 {uploadedPkg.crxId.slice(0, 12)}… · v{uploadedPkg.version}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <div className="field">
                     <label htmlFor="ext-crx-file">选择 .crx 签名扩展包</label>
                     <input
@@ -784,6 +937,57 @@ export function Extensions({
                 </button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
                   保存分配策略
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {stageTarget && (
+        <div className="modal-backdrop" role="presentation">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ext-stage-title"
+            className="modal-dialog"
+          >
+            <div className="modal-head">
+              <h2 id="ext-stage-title" className="card-title">
+                暂存扩展到环境 · {stageTarget.name}
+              </h2>
+            </div>
+            <form className="modal-body stack-md" onSubmit={e => void handleStageSubmit(e)}>
+              {modalError && (
+                <div role="alert" className="error-banner">
+                  <span>{modalError}</span>
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor="stage-profile-id">选择目标环境</label>
+                <select
+                  id="stage-profile-id"
+                  className="select"
+                  value={stageProfileId}
+                  onChange={e => setStageProfileId(e.target.value)}
+                >
+                  {profiles.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
+                  disabled={staging}
+                  onClick={() => setStageTarget(null)}
+                >
+                  取消
+                </button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={busy || staging}>
+                  {staging ? "暂存中…" : "确认暂存"}
                 </button>
               </div>
             </form>

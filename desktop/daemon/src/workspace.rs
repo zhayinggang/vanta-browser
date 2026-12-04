@@ -178,6 +178,7 @@ impl Workspace {
 )]
 enum SettingsRequest {
     GetDesktopSettings,
+    ExportDiagnostics {},
     TestServer {
         origin: String,
     },
@@ -223,7 +224,11 @@ impl Desktop {
         let name = raw["method"].as_str().ok_or("invalid_argument")?;
         if matches!(
             name,
-            "getDesktopSettings" | "testServer" | "setServer" | "setMcpAccess"
+            "getDesktopSettings"
+                | "exportDiagnostics"
+                | "testServer"
+                | "setServer"
+                | "setMcpAccess"
         ) {
             let request: SettingsRequest =
                 serde_json::from_value(raw).map_err(|_| "invalid_argument")?;
@@ -250,6 +255,25 @@ impl Desktop {
     }
 
     async fn configure(&self, request: SettingsRequest, expected: Option<&str>) -> Outcome {
+        if matches!(request, SettingsRequest::ExportDiagnostics { .. }) {
+            let current = self.current.read().await;
+            current.check(expected)?;
+            let root = self.root.clone();
+            let profiles = current.host.profiles.clone();
+            let generation = current.host.sdk.auth_generation();
+            let account = current.host.current_account();
+            let export = tokio::task::spawn_blocking(move || {
+                profiles.diagnostic_summary(account)?.export(&root)
+            })
+            .await
+            .map_err(|_| "unavailable")?
+            .map_err(|_| "unavailable")?;
+            if current.host.sdk.auth_generation() != generation {
+                let _ = fs::remove_file(self.root.join(&export.path_summary));
+                return Err("unauthorized");
+            }
+            return Ok(json!({"ok": true, "diagnostics": export}));
+        }
         if matches!(
             request,
             SettingsRequest::GetDesktopSettings | SettingsRequest::TestServer { .. }
@@ -343,6 +367,19 @@ impl Desktop {
 mod tests {
     use super::*;
     use vanta_core::{store::BookmarkStore, BookmarkPatchOp};
+
+    #[test]
+    fn diagnostic_requests_accept_only_the_method() {
+        assert!(matches!(
+            serde_json::from_value(json!({"method":"exportDiagnostics"})),
+            Ok(SettingsRequest::ExportDiagnostics {})
+        ));
+        for field in ["path", "database", "output", "profileId"] {
+            let mut request = json!({"method":"exportDiagnostics"});
+            request[field] = Value::Null;
+            assert!(serde_json::from_value::<SettingsRequest>(request).is_err());
+        }
+    }
 
     #[test]
     fn original_queue_reopens_only_under_its_original_server() {

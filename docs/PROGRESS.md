@@ -1128,3 +1128,87 @@ Windows 11 24H2（10.0.26300）x64。rustc/cargo 1.100.1（x86_64-pc-windows-msv
 
 - T-404 保持 `[/]`：Web Store 入口与原生 Update 完成回调（网络阻断）、原生 CRX 安装授权与扩权更新（GUI 人工）三段尚未在本机落地；Windows x64 的自动化覆盖面已包含私有包端到端加载运行。
 - 下一个可领取任务：T-406 双平台签名与公证；或在具备 `chromewebstore.google.com` 出站路由和第二个 Windows 账户的机器上，一次补完 T-404 剩余段与 T-301 跨 SID 负例。
+
+## 2026-12-04 · T-404 macOS 私有 CRX 端到端
+
+沿用 159.0.8154.34 arm64 定制内核。`python3 -B -u desktop/daemon/tests/extensions_private.py` 退出 0。Chromium 打包并签署 MV3 样本，Daemon 将样本上传至本地 Go API，PostgreSQL 保存包和两条按环境分配记录，回环对象存储夹具提供下载。删除本地原件后，SDK 按授权获取并缓存，Daemon 在 `stageProfileExtension` 校验签名和 SHA-256，再把 CRX 暂存到各环境自己的私有目录。IPC 仅回传包的公开元数据。
+
+测试驱动仅从暂存后的 CRX 提取样本并加载到定制内核。A 分配生效时 B 的原生扩展注册表找不到该 ID。B 获得分配后，两边使用不同的暂存文件和进程分别运行同一扩展 ID，Worker、Offscreen、DNR、`chrome.storage.local`、Cookie 和扩展源存储全部通过。装错环境、登出后暂存以及第二账号读取第一账号分配三个负例均通过。
+
+| 本机命令 | 结果 |
+| --- | --- |
+| `make test-patches` | 13/13 通过。 |
+| `cargo test --locked --manifest-path desktop/daemon/Cargo.toml` | macOS 原生 Keychain、CRX 校验、诊断和进程回归通过。 |
+| `python3 chromium-patches/tests/extensions_desktop.py --top 20 --interactive` | 已通过开发者模式、解包加载、双环境 MV3 和官方 Web Store 页面。会话停在第一个 CRX 取消步骤，待完成原生取消、确认安装和新增权限更新。 |
+
+## 2026-12-04 · T-405 Crashpad 导出与 24 小时压测启动
+
+### 设置页 IPC 契约
+
+设置页调用 `await window.vanta.exportDiagnostics()`。成功响应示例为 `{"ok":true,"diagnostics":{"pathSummary":"diagnostics/vanta-diagnostics-<32位十六进制>.zip","includedReports":2,"filteredReports":2}}`。`pathSummary` 相对于私有 `VANTA_IPC_DIR`，macOS 默认目录为 `~/Library/Application Support/Vanta/ipc`。错误使用 `{ok:false,error}`，参数非法为 `invalid_argument`，会话变更为 `unauthorized`，工作区过期为 `stale_workspace`，读写失败或超过 1,000 份报告为 `unavailable`。
+
+Electron 仅从可信管理窗口主帧接收无参数请求，经认证本机 IPC 和工作区校验后交给 Daemon。定制内核启动时获得本环境的 `Crashpad` 私有数据库。导出扫描当前工作区里的本地环境和当前账号拥有的云环境。Daemon 原子发布单个 `summary.json` ZIP，沿用 `crashpad.py` 的平台、架构、异常分类和不可读报告计数。`includedReports` 为纳入汇总的转储数，`filteredReports` 为找到但因损坏、不可读或链接而滤除的 `.dmp` 数。未知分类归入 `other`。站点 URL、凭据、文件名、转储及其他 sidecar 均被排除。现有 `crashpad.py --database … --output …` 的本地 CLI 调用同一 Rust 过滤器。
+
+| 本机命令 | 结果 |
+| --- | --- |
+| `make test-desktop` | TypeScript、生产构建和 3 项协议回归通过。 |
+| `node --test desktop/electron/tests/process.test.cjs` | 11/11 通过，含路径及计数投影、非主帧拒绝、非法参数和登出并发边界。 |
+| `python3 -B desktop/tests/soak.py --windows 10 --hours 24` | 通过下方命令验证后台启动与日志落盘。Go 测试 TLS 证书使用 2 天有效期。10 窗口在 16.100 秒内就绪，有 2 次启动重试。首轮巡检 10/10 通过，采样 166 个进程、聚合 RSS 14,219.5 MiB、3,845 个打开文件描述符。向测试 Python 进程发 `SIGTERM` 后清理了 10 个进程组及游离辅助进程，退出码 `130` 已落盘。 |
+
+### 无人值守启动与汇总
+
+在本机 Mac 的仓库根目录粘贴整段。保持图形会话登录，接通电源并保持开盖。Docker Desktop 需要处于运行状态并已有 `postgres:16-alpine` 和 `redis:7-alpine` 镜像。命令采用默认的 15 秒巡检、最多 3 路并行启动和每窗口最多 3 次启动尝试。24 小时计时从十个环境就绪并完成初始化后开始。
+
+```sh
+soak_browser="${VANTA_BROWSER_BIN:-${CHROMIUM_SRC:?请设置 CHROMIUM_SRC 或 VANTA_BROWSER_BIN}/out/vanta-macos-arm64/Chromium.app/Contents/MacOS/Chromium}"
+soak_daemon="${VANTA_DAEMON_BIN:-$PWD/desktop/daemon/target/debug/vanta-daemon}"
+mkdir -p .local
+soak_logdir="$(mktemp -d "$PWD/.local/soak.XXXXXX")"
+/usr/bin/nohup /usr/bin/caffeinate -i /bin/sh -c '
+  python3 -B -u desktop/tests/soak.py --windows 10 --hours "$1" --browser "$2" --daemon "$3" &
+  soak_pid=$!
+  printf "%s\n" "$soak_pid" > "$4/python.pid"
+  wait "$soak_pid"
+  soak_rc=$?
+  printf "%s\n" "$soak_rc" > "$4/exit-code"
+  exit "$soak_rc"
+' soak 24 "$soak_browser" "$soak_daemon" "$soak_logdir" </dev/null >"$soak_logdir/soak.log" 2>&1 &
+printf '日志目录 %s\n' "$soak_logdir"
+```
+
+用 `tail -f "$soak_logdir/soak.log"` 查看实时日志。次日在任意终端把 `soak_logdir` 指向启动时显示的目录，再运行以下命令查看退出状态、首末巡检以及峰值资源。聚合 RSS 是各进程 RSS 相加，共享页可能被重复计入。泄漏判断应核对连续巡检的 RSS、FD 和进程数走势。
+
+```sh
+cat "$soak_logdir/exit-code"
+awk '/^Preparing|^Loopback TLS|^Retrying|^Launched|^Peak|^Reclaimed|^FAIL/ { print }
+     /^Patrol/ { if (++n == 1) first=$0; last=$0 }
+     END { if (n) { print "Patrols=" n; print first; if (n > 1) print last } }' "$soak_logdir/soak.log"
+```
+
+完整验收需看到退出码 `0`、末次巡检达到 86,400 秒且为 10/10、十组进程和辅助进程已回收。设置页已接线。T-405 保持 `[/]`，待完整 24 小时结果和前置任务验收。下一项先完成 T-404 原生弹窗步骤和 T-405 长测，T-406 仍按计划依赖 T-405。
+
+
+## 2026-12-04 · T-303、T-304、T-305 桌面前端云端 IPC 联调收口
+
+### 领取与决策
+
+- 承接 `[/]` T-303、T-304、T-305，仅修改前端范围（`desktop/src/**`、`desktop/tests/**`）与计划/进展文档，尊重工作区已有未提交修改，严守 `style-src 'self'` 零内联样式（`grep -rn 'style=' desktop/src/` 为空，Playwright 零 CSP 报错）。
+- **T-303**：在 `profileMeta.ts` 增加 `cloudFingerprintToMeta`、`cloudTemplateToProfileTemplate` 与 `metaToCloudFingerprint` 转换；`App.tsx`、`Templates.tsx`、`ProfileEditor.tsx`、`Profiles.tsx` 补齐 `listProfileTemplates`、`saveProfileTemplate`、`generateProfile`、`getProfile` 及云端 `deleteProfile` 真实 IPC 接线；动态保留非预设 IANA 时区选项以兼容云端模板与随机生成返回值。
+- **T-304**：修正 `Bookmarks.tsx` 真实 SDK 节点归属判断，改为沿 `parentId` 溯源至 `bookmark_bar` / `other` 永久根（带环防护）以正确归类嵌套子文件夹；登出时同步清空内存中的 `bookmarkNodes` 与 `cloudTemplates`；在 `tests/bookmark-status.spec.ts` 补齐 `onSyncStatusChanged` 推送、`resolveInitialBookmarks("merge" | "overwrite")`、`getBookmarkTree` 共享/独立空间真实节点渲染及 `onAuthStateChanged("revoked")` 会话吊销清理用例。
+- **T-305**：在 `Extensions.tsx` 补齐 `.crx` 上传弹窗内的原生 `uploadExtension()` 上传按钮、`handleScopeSave` 的 `saveExtensionAssignment` 云端同步、每张卡片的 `stageProfileExtension(profileId, assignmentId)` 暂存弹窗与状态徽标，并将 `SessionError` 统一联动至 `App.tsx` 会话清理与可见错误提示。
+
+### 实测结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `cd desktop && pnpm typecheck && pnpm build && pnpm test && node --test electron/tests/process.test.cjs && pnpm test:e2e` | **全部通过（exit 0）**：双 tsconfig 类型检查通过；Vite 生产构建 43 模块通过；协议单测 `tests/*.test.cjs` 3/3 通过；进程与云端契约测试 `electron/tests/process.test.cjs` 11/11 通过；Playwright E2E 10/10 通过（`profiles.spec.ts` 4/4、`bookmark-status.spec.ts` 3/3、`extensions.spec.ts` 3/3，零 CSP/页面错误）。 |
+| `! grep -rn 'style=' desktop/src/` | 通过，前端源码零内联样式。 |
+
+### 结论与后续
+
+- T-303、T-304、T-305 均已在 `docs/DEV_PLAN.md` 标为 `[x]`；T-301 全部云端 IPC 已实测可用，其仅余的 Windows 第二账户跨 SID 拒连负例保持在 T-301 单独追踪，不影响前端联调收口。
+- 下一个可领取任务：T-404 桌面 MV3 原生 CRX/私有包端到端验收、T-405 桌面多开压力与诊断回归，或 T-605 iOS 发行构建验收。
+
+## 2026-12-04 · 桌面提交前复核
+
+`make test-desktop`、Electron 进程测试（11/11）、Playwright（10/10）、Daemon 锁定依赖测试（28/28）和 `make test-patches`（13/13）通过。复跑 macOS 私有 CRX 联调与 Crashpad 导出，确认实际 ZIP 只写统计摘要，未包含测试 URL 或凭据。诊断 ZIP 由 Git 忽略。T-404 原生授权及扩权更新、T-405 完整 24 小时压测仍待验收。

@@ -8,6 +8,7 @@ use uuid::Uuid;
 use vanta_core::SecureStorageProvider;
 use vanta_daemon::{
     credentials::Vault,
+    diagnostics::export_database,
     ipc::serve,
     mcp, platform,
     profiles::{Mode, Runtime, MAX_RUNTIME},
@@ -76,26 +77,42 @@ async fn shutdown(owned: bool) {
 
 async fn run() -> io::Result<()> {
     #[cfg(unix)]
-    if env::args().nth(1).as_deref() == Some("--guard-browser-group") {
+    if env::args_os()
+        .nth(1)
+        .as_deref()
+        .is_some_and(|arg| arg == "--guard-browser-group")
+    {
         return platform::guard_browser_group();
     }
-    let root = ipc_dir()?;
-    let mut args = env::args().skip(1);
+    let mut args = env::args_os().skip(1);
     let cmd = args.next();
-    if cmd.as_deref() == Some("mcp") && args.next().is_none() {
+    let cmd = cmd
+        .as_deref()
+        .map(|value| value.to_str().ok_or_else(platform::denied))
+        .transpose()?;
+    if cmd == Some("export-crashpad") {
+        let database = args.next().ok_or_else(platform::denied)?;
+        let output = args.next().ok_or_else(platform::denied)?;
+        if args.next().is_some() {
+            return Err(platform::denied());
+        }
+        return export_database(Path::new(&database), Path::new(&output));
+    }
+    let root = ipc_dir()?;
+    if cmd == Some("mcp") && args.next().is_none() {
         return mcp::stdio(&root).await;
     }
-    if matches!(cmd.as_deref(), Some("set-runtime" | "clear-runtime")) {
+    if matches!(cmd, Some("set-runtime" | "clear-runtime")) {
         let vault = Vault::new(&Sources::load(&root)?.data_root(&root)?)?;
         let id = args
             .next()
-            .and_then(|s| Uuid::parse_str(&s).ok())
+            .and_then(|s| s.to_str().and_then(|s| Uuid::parse_str(s).ok()))
             .filter(|id| !id.is_nil())
             .ok_or_else(platform::denied)?;
         if args.next().is_some() {
             return Err(platform::denied());
         }
-        if cmd.as_deref() == Some("clear-runtime") {
+        if cmd == Some("clear-runtime") {
             return vault
                 .delete_secret(format!("local-profile/{id}"))
                 .map_err(io::Error::other);
@@ -113,7 +130,7 @@ async fn run() -> io::Result<()> {
             .set_secret(format!("local-profile/{id}"), bytes)
             .map_err(io::Error::other);
     }
-    let owned = cmd.as_deref() == Some("--parent-stdio");
+    let owned = cmd == Some("--parent-stdio");
     if (!owned && cmd.is_some()) || args.next().is_some() {
         return Err(platform::denied());
     }

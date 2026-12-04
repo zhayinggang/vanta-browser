@@ -161,6 +161,13 @@ export interface McpConfig {
   mcpServers: { vanta: { command: string; args: ["mcp"]; env: { VANTA_IPC_DIR: string; VANTA_MCP_TOKEN: string } } };
 }
 export type SettingsReply = { ok: true; state: Snapshot; settings: DesktopSettings; mcpConfig?: McpConfig } | FailedReply;
+export interface DiagnosticsExport {
+  /** Relative to the host's private Vanta IPC directory. */
+  pathSummary: string;
+  includedReports: number;
+  filteredReports: number;
+}
+export type DiagnosticsReply = { ok: true; diagnostics: DiagnosticsExport } | FailedReply;
 export type SettingsRequest =
   | { method: "getDesktopSettings" }
   | { method: "testServer"; origin: string }
@@ -183,11 +190,12 @@ export interface ProfileProcess {
   pid: number | null;
   readyMs: number | null;
 }
-type FailedReply = { ok: false; error: Failure };
+export type FailedReply = { ok: false; error: Failure };
 export type Reply = { ok: true; state: Snapshot; process?: ProfileProcess } | FailedReply;
 export type ProcessReply = { ok: true; state: Snapshot; process: ProfileProcess } | FailedReply;
 export type DataReply<T> = { ok: true; state: Snapshot; data: T } | FailedReply;
 export interface DesktopApi {
+  exportDiagnostics(): Promise<DiagnosticsReply>;
   getDesktopSettings(): Promise<SettingsReply>;
   testServer(origin: string): Promise<SettingsReply>;
   setServer(origin: string | null): Promise<SettingsReply>;

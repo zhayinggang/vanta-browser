@@ -1,4 +1,4 @@
-use crate::platform::{atomic_write, private_dir};
+use crate::platform::{atomic_write, is_link, open_regular_file, private_dir};
 use prost::Message;
 use ring::signature;
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use spki::{ObjectIdentifier, SubjectPublicKeyInfoRef};
 use std::{
     collections::HashSet,
-    fs::{File, Metadata, OpenOptions},
+    fs::OpenOptions,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
 };
@@ -123,42 +123,6 @@ pub(crate) fn version_components(version: &str) -> Option<[u16; 4]> {
         *components.get_mut(index)? = part.parse().ok()?;
     }
     (components != [0; 4]).then_some(components)
-}
-
-fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
-}
-
-pub(crate) fn open_file(path: &Path) -> io::Result<File> {
-    if !path.symlink_metadata()?.is_file() {
-        return Err(invalid());
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || is_link(&metadata) {
-        return Err(invalid());
-    }
-    Ok(file)
 }
 
 fn portable_component(name: &str) -> bool {
@@ -355,7 +319,7 @@ fn copy_directory(
         if item.file_type()?.is_dir() {
             copy_directory(&source, &destination, depth + 1, budget)?;
         } else {
-            let input = open_file(&source)?;
+            let input = open_regular_file(&source)?;
             let mut output = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -400,7 +364,9 @@ pub fn stage(
                 return Err(invalid());
             }
             let mut bytes = Vec::new();
-            open_file(path)?.take(MAX_CRX + 1).read_to_end(&mut bytes)?;
+            open_regular_file(path)?
+                .take(MAX_CRX + 1)
+                .read_to_end(&mut bytes)?;
             if bytes.len() as u64 > MAX_CRX {
                 return Err(invalid());
             }
@@ -432,7 +398,7 @@ pub fn stage(
                 bytes: MAX_CONTENTS,
             };
             copy_directory(path, &destination, 0, &mut budget)?;
-            let version = manifest(open_file(&destination.join("manifest.json"))?)?;
+            let version = manifest(open_regular_file(&destination.join("manifest.json"))?)?;
             Ok(StagedExtension {
                 kind: ExtensionKind::Unpacked,
                 path: temporary.keep().join("unpacked"),

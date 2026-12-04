@@ -1,6 +1,6 @@
 import type {
   BookmarkNode, CloudFingerprint, CloudProfile, ExtensionAssignment, ExtensionAssignmentInput,
-  ExtensionPackage, Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary,
+  DiagnosticsReply, ExtensionPackage, FailedReply, Failure, LoginInput, ProfilePreferences, ProfileProcess, ProfileProxy, ProfileSummary,
   DesktopSettings, McpConfig, SettingsRequest, ProfileTemplate, ProfileUserAgent, Reply, Request, Snapshot, StagedExtension, SyncState, SyncStatusEvent,
 } from "./contracts";
 
@@ -99,11 +99,15 @@ function processInfo(v: unknown, expected: string): ProfileProcess {
     throw Error("invalid process state");
   return { profileId: expected, status: "running", pid: v.pid, generation, readyMs: v.readyMs };
 }
-export function decodeReply(v: unknown, expectedProfile?: string): Reply {
+function decodeFailure(v: unknown): FailedReply | undefined {
   if (record(v) && v.ok === false) {
     const errors: Failure[] = ["unauthorized", "unavailable", "invalid_argument", "sync_failed", "connection_failed", "stale_workspace", "server_required"];
     if (errors.some(e => e === v.error)) return { ok: false, error: v.error as Failure };
   }
+}
+export function decodeReply(v: unknown, expectedProfile?: string): Reply {
+  const failure = decodeFailure(v);
+  if (failure) return failure;
   if (!record(v) || v.ok !== true || !record(v.state)) throw Error("invalid reply");
   const s = v.state;
   if (!(s.account === null || text(s.account)) || !Array.isArray(s.profiles) || !s.profiles.every(profile)
@@ -148,6 +152,19 @@ function projected(value: unknown, required: Record<string, Projector>, optional
 function numberIn(min: number, max: number, integer = false) {
   return (value: unknown): number => checked(value, (v): v is number =>
     typeof v === "number" && Number.isFinite(v) && min <= v && v <= max && (!integer || Number.isSafeInteger(v)));
+}
+export function decodeDiagnosticsReply(v: unknown): DiagnosticsReply {
+  const failure = decodeFailure(v);
+  if (failure) return failure;
+  if (!record(v) || v.ok !== true || !record(v.diagnostics)) throw Error("invalid diagnostics reply");
+  const { pathSummary } = v.diagnostics;
+  const count = numberIn(0, 1000, true);
+  const includedReports = count(v.diagnostics.includedReports);
+  const filteredReports = count(v.diagnostics.filteredReports);
+  if (typeof pathSummary !== "string" ||
+      pathSummary.match(/^diagnostics\/vanta-diagnostics-[0-9a-f]{32}\.zip$/)?.[0] !== pathSummary ||
+      includedReports + filteredReports > 1000) throw Error("invalid diagnostics summary");
+  return { ok: true, diagnostics: { pathSummary, includedReports, filteredReports } };
 }
 function nonnegative(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

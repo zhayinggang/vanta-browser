@@ -1,5 +1,6 @@
 use crate::{
     bookmarks::{BookmarkHost, MAX_FRAME},
+    diagnostics::{self, Summary},
     extensions::{self, ExtensionSource, StagedExtension},
     platform::{atomic_write, browser_environment, private_dir, window_ready},
 };
@@ -340,6 +341,35 @@ impl Profiles {
     ) -> io::Result<StagedExtension> {
         extensions::stage(&self.root, id, source)
     }
+    pub(crate) fn diagnostic_summary(&self, account: Option<Uuid>) -> io::Result<Summary> {
+        let mut summary = Summary::default();
+        let _owners = self.owners.lock().unwrap();
+        for entry in self.root.read_dir()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
+                continue;
+            };
+            let profile = entry.path();
+            if id.is_nil()
+                || name != id.to_string().as_str()
+                || !diagnostics::is_directory(&profile)?
+            {
+                continue;
+            }
+            if self
+                .recorded_owner(id)?
+                .is_some_and(|owner| Some(owner) != account)
+            {
+                continue;
+            }
+            let database = profile.join("Crashpad");
+            if diagnostics::is_directory(&database)? {
+                summary.collect(&database)?;
+            }
+        }
+        Ok(summary)
+    }
     pub fn take_account_request(&self) -> bool {
         self.slots.lock().unwrap().values().any(|slot| {
             slot.try_lock().is_ok_and(|mut guard| {
@@ -425,7 +455,10 @@ impl Profiles {
                     .stdout(Stdio::null());
             }
             Mode::Custom => {
-                cmd.arg(format!("--vanta-launch-id={generation}"))
+                let crashpad = directory.join("Crashpad");
+                private_dir(&crashpad)?;
+                cmd.env("BREAKPAD_DUMP_LOCATION", crashpad)
+                    .arg(format!("--vanta-launch-id={generation}"))
                     .arg(if first_custom {
                         "chrome://account/"
                     } else {

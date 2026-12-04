@@ -306,9 +306,12 @@ def launcher(root, browser):
         'for arg do\n'
         '  case "$arg" in --user-data-dir=*) profile="${arg#*=}" ;; esac\n'
         'done\n'
-        'IFS= read -r unpacked < "$profile/mv3-test-unpacked" || exit 2\n'
+        'if [ -f "$profile/mv3-test-unpacked" ]; then\n'
+        '  IFS= read -r unpacked < "$profile/mv3-test-unpacked" || exit 2\n'
+        '  set -- "--load-extension=$unpacked" "$@"\n'
+        'fi\n'
         f"exec {shlex.quote(str(browser))} --remote-debugging-port=0 --lang=en-US "
-        '"--load-extension=$unpacked" "$@"\n'
+        '"$@"\n'
     )
     command.chmod(0o700)
     return command

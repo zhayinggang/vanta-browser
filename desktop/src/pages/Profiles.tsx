@@ -185,6 +185,7 @@ export function Profiles({
             const meta = profileMeta[p.id];
             const rowErr = profileErrors[p.id];
             const isLocal = localProfileIds.has(p.id);
+            const canDelete = isLocal || (Boolean(state.account) && Boolean(window.vanta?.deleteProfile));
             const proxyText =
               meta && meta.proxyProto !== "direct" && meta.proxyHost
                 ? `${meta.proxyProto.toUpperCase()} ${meta.proxyHost}:${meta.proxyPort}`
@@ -241,12 +242,12 @@ export function Profiles({
                     >
                       配置
                     </button>
-                    {isLocal && (
+                    {canDelete && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
                         disabled={isRunning || !!action || busy}
-                        title={isRunning ? "请先停止运行中的环境" : "删除本地环境"}
+                        title={isRunning ? "请先停止运行中的环境" : isLocal ? "删除本地环境" : "删除云端环境"}
                         onClick={() => setConfirmDelete(p)}
                       >
                         删除
@@ -286,11 +287,13 @@ export function Profiles({
             className="modal-dialog"
           >
             <div className="modal-head">
-              <h2 id="delete-profile-title" className="card-title">确认删除本地环境</h2>
+              <h2 id="delete-profile-title" className="card-title">
+                {localProfileIds.has(confirmDelete.id) ? "确认删除本地环境" : "确认删除云端环境"}
+              </h2>
             </div>
             <div className="modal-body">
               <p className="subtle-text">
-                确定删除本地环境「<strong>{confirmDelete.name}</strong>」吗？将同时清除该环境保存在本地凭据库的运行时指纹与代理配置。
+                确定删除{localProfileIds.has(confirmDelete.id) ? "本地" : "云端"}环境「<strong>{confirmDelete.name}</strong>」吗？将同时清除该环境保存在本地凭据库的运行时指纹与代理配置。
               </p>
             </div>
             <div className="modal-foot">

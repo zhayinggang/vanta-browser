@@ -46,6 +46,7 @@ adbkey.pub
 # Local browser diagnostics
 *.log
 netlog*.json
+vanta-diagnostics-*.zip
 *.dmp
 *.ips
 

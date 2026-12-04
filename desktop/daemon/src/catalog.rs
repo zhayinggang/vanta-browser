@@ -1,4 +1,5 @@
-use crate::extensions::{open_file, valid_version, verify_crx, version_components, MAX_CRX};
+use crate::extensions::{valid_version, verify_crx, version_components, MAX_CRX};
+use crate::platform::open_regular_file;
 use bytes::Bytes;
 use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -385,7 +386,7 @@ impl PreparedUpload {
         {
             return Err(SdkError::InvalidArgument);
         }
-        let file = open_file(path).map_err(|_| SdkError::InvalidArgument)?;
+        let file = open_regular_file(path).map_err(|_| SdkError::InvalidArgument)?;
         let size = file.metadata().map_err(|_| SdkError::StorageIoError)?.len();
         if size == 0 || size > MAX_CRX {
             return Err(SdkError::InvalidArgument);

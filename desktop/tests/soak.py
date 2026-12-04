@@ -250,6 +250,7 @@ def extend_fixture_tls(backend, duration):
     ca.replace(backend.ca)
     leaf.replace(root / "leaf.pem")
     backend.start()
+    print(f"Loopback TLS fixture renewed for {days} days.", flush=True)
 
 
 def separately_rotating_reader(backend):
@@ -464,6 +465,8 @@ def main():
     interrupted = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     signal.signal(signal.SIGTERM, lambda *_: interrupted.set())
+    print(f"Preparing {args.windows} native windows for {args.duration:g}s of patrol "
+          f"at {args.interval:g}s intervals after startup.", flush=True)
     try:
         soak(args, interrupted)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

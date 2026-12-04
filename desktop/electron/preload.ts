@@ -40,6 +40,7 @@ function invoke(channel: string, ...args: unknown[]) {
 }
 
 const api: DesktopApi = {
+  exportDiagnostics: () => invoke("vanta:exportDiagnostics"),
   getDesktopSettings: async () => {
     const reply = await invoke("vanta:getDesktopSettings");
     if (reply.ok) workspace ??= reply.settings.workspace;

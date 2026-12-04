@@ -2,8 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { lstat, readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import type { DesktopSettings, McpConfig, Reply, Request, SyncStatusEvent } from "./contracts";
-import { decodeCloudData, decodeSettings, decodeMcpConfig, decodeReply, decodeSyncEvents } from "./protocol";
+import type { DesktopSettings, DiagnosticsReply, FailedReply, McpConfig, Reply, Request, SyncStatusEvent } from "./contracts";
+import { decodeCloudData, decodeDiagnosticsReply, decodeSettings, decodeMcpConfig, decodeReply, decodeSyncEvents } from "./protocol";
 
 async function endpoint(directory: string) {
   const keyPath = join(directory, "daemon.key");
@@ -23,9 +23,10 @@ async function endpoint(directory: string) {
 }
 
 type DaemonRequest = Request | { method: "pollAccount" };
+type TransportRequest = DaemonRequest | { method: "exportDiagnostics" };
 type DaemonReply = Reply & { settings?: DesktopSettings; mcpConfig?: McpConfig; openAccount?: boolean; syncEvents?: SyncStatusEvent[]; data?: ReturnType<typeof decodeCloudData> };
 
-function replyTimeout(method: DaemonRequest["method"]): number {
+function replyTimeout(method: TransportRequest["method"]): number {
   switch (method) {
     case "state": case "pollAccount": case "profileStatus": return 5000;
     case "uploadExtension": case "favoriteExtension": return 60000;
@@ -58,12 +59,21 @@ export function decodeDaemonReply(raw: Record<string, unknown>, request: DaemonR
   return { ...reply, data };
 }
 
-export async function callDaemon(directory: string, request: DaemonRequest, workspace?: string): Promise<DaemonReply> {
+export function callDaemon(directory: string, request: DaemonRequest, workspace?: string): Promise<DaemonReply> {
+  return exchange(directory, request, raw => decodeDaemonReply(raw, request), workspace);
+}
+
+export function exportDiagnostics(directory: string, workspace?: string): Promise<DiagnosticsReply> {
+  return exchange(directory, { method: "exportDiagnostics" }, decodeDiagnosticsReply, workspace);
+}
+
+async function exchange<T>(directory: string, request: TransportRequest, decode: (raw: Record<string, unknown>) => T,
+    workspace?: string): Promise<T | FailedReply> {
   try {
     const { path, key } = await endpoint(directory);
     const nonce = randomBytes(32).toString("hex");
     const proof = createHmac("sha256", key).update("vanta-daemon-v1:" + nonce).digest();
-    return await new Promise<DaemonReply>((resolve, reject) => {
+    return await new Promise<T | FailedReply>((resolve, reject) => {
       const socket = createConnection(path);
       let verified = false;
       let chunks: Buffer[] = [];
@@ -99,7 +109,7 @@ export async function callDaemon(directory: string, request: DaemonRequest, work
             socket.write(envelope);
           } else {
             if (msg?.id !== nonce) throw Error("invalid request id");
-            resolve(decodeDaemonReply(msg, request));
+            resolve(decode(msg));
             socket.destroy();
           }
         } catch { socket.destroy(Error("invalid daemon response")); }

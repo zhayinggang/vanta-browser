@@ -3,7 +3,7 @@ import { extname, isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { callDaemon } from "./daemon";
+import { callDaemon, exportDiagnostics } from "./daemon";
 import { cloudRequest, loginInput, profileId, runtimeRequest, settingsRequest } from "./protocol";
 import type { AuthState, Reply, Request, Snapshot, SyncStatusEvent } from "./contracts";
 
@@ -142,6 +142,20 @@ for (const [method, parse] of Object.entries(commands)) {
     return reply;
   });
 }
+
+ipcMain.handle("vanta:exportDiagnostics", async (event, value: unknown, workspace?: string) => {
+  const frame = event.senderFrame;
+  if (!trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  if (value !== undefined) return { ok: false, error: "invalid_argument" };
+  const epoch = authEpoch;
+  await authQueue;
+  if (epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  await ensureDaemon();
+  if (epoch !== authEpoch || !trustedFrame(frame)) return { ok: false, error: "unauthorized" };
+  const reply = await exportDiagnostics(ipcDirectory, workspace);
+  if (!reply.ok && reply.error === "unavailable" && !ownedDaemon) daemonReady = undefined;
+  return epoch === authEpoch && trustedFrame(frame) ? reply : { ok: false, error: "unauthorized" };
+});
 
 ipcMain.handle("vanta:uploadExtension", async (event, value: unknown, workspace?: string) => {
   const frame = event.senderFrame;

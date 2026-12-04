@@ -245,3 +245,214 @@ test("T-304: failed sync shows retry button, overwrite replaces local tree & log
   );
   expect(logoutCalls).toEqual([true]);
 });
+
+test("T-304: onSyncStatusChanged push, resolveInitialBookmarks(merge/overwrite), getBookmarkTree nodes & onAuthStateChanged(revoked)", async ({ page }) => {
+  const cspErrors: string[] = [];
+  page.on("console", msg => {
+    if (msg.type() === "error" && msg.text().includes("Content Security Policy")) {
+      cspErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", err => cspErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    const owner = "sync@vanta.dev";
+    window.localStorage.setItem(
+      "vanta.bookmarkInitChoice.v1",
+      JSON.stringify({ [owner]: "merge" })
+    );
+
+    const resolveCalls: Array<{ choice: string; profileId?: string }> = [];
+    const treeCalls: Array<string | undefined> = [];
+    const syncListeners = new Set<(event: unknown) => void>();
+    const authListeners = new Set<(state: unknown) => void>();
+
+    let currentState = {
+      account: owner as string | null,
+      profiles: [
+        { id: "prof-iso", name: "Isolated-Env", bookmarkMode: "profile_isolated" as const },
+      ],
+      sync: {
+        phase: "synced" as "synced" | "syncing" | "offline_pending" | "failed",
+        pending: 0,
+        lastSuccessMs: Date.UTC(2026, 11, 4, 9, 0, 0) as number | null,
+        awaitingInitialChoice: false,
+      } as {
+        phase: "synced" | "syncing" | "offline_pending" | "failed";
+        pending: number;
+        lastSuccessMs: number | null;
+        awaitingInitialChoice?: boolean;
+      } | null,
+    };
+
+    const mergeTree = [
+      { id: "root-bar", parentId: null, rootKind: "bookmark_bar", nodeType: "folder", title: "Bookmark Bar", url: null, rankKey: "a" },
+      { id: "root-other", parentId: null, rootKind: "other", nodeType: "folder", title: "Other Bookmarks", url: null, rankKey: "b" },
+      { id: "n-cloud", parentId: "root-bar", rootKind: null, nodeType: "url", title: "SDK 云端书签", url: "https://cloud.vanta.dev", rankKey: "a1" },
+      { id: "n-local", parentId: "root-bar", rootKind: null, nodeType: "url", title: "本地合并书签", url: "https://local.vanta.dev", rankKey: "a2" },
+      { id: "n-folder", parentId: "root-other", rootKind: null, nodeType: "folder", title: "归档文件夹", url: null, rankKey: "b1" },
+      { id: "n-nested", parentId: "n-folder", rootKind: null, nodeType: "url", title: "嵌套子书签", url: "https://nested.vanta.dev", rankKey: "b1a" },
+    ];
+    const overwriteTree = [
+      { id: "root-bar", parentId: null, rootKind: "bookmark_bar", nodeType: "folder", title: "Bookmark Bar", url: null, rankKey: "a" },
+      { id: "root-other", parentId: null, rootKind: "other", nodeType: "folder", title: "Other Bookmarks", url: null, rankKey: "b" },
+      { id: "n-cloud", parentId: "root-bar", rootKind: null, nodeType: "url", title: "SDK 云端书签", url: "https://cloud.vanta.dev", rankKey: "a1" },
+    ];
+    const isolatedTree = [
+      { id: "iso-bar", parentId: null, rootKind: "bookmark_bar", nodeType: "folder", title: "Bookmark Bar", url: null, rankKey: "a" },
+      { id: "iso-other", parentId: null, rootKind: "other", nodeType: "folder", title: "Other Bookmarks", url: null, rankKey: "b" },
+      { id: "iso-1", parentId: "iso-bar", rootKind: null, nodeType: "url", title: "独立环境专属书签", url: "https://iso.vanta.dev", rankKey: "a1" },
+    ];
+
+    let sharedTree = mergeTree;
+
+    (window as unknown as Record<string, unknown>).__resolveCalls = resolveCalls;
+    (window as unknown as Record<string, unknown>).__treeCalls = treeCalls;
+    (window as unknown as Record<string, unknown>).__emitSyncStatus = (event: unknown) => {
+      for (const listener of syncListeners) listener(event);
+    };
+    (window as unknown as Record<string, unknown>).__emitAuthState = (state: unknown) => {
+      for (const listener of authListeners) listener(state);
+    };
+
+    (window as unknown as Record<string, unknown>).vanta = {
+      async state() {
+        return { ok: true, state: currentState };
+      },
+      async resolveInitialBookmarks(choice: "merge" | "overwrite", profileId?: string) {
+        resolveCalls.push({ choice, profileId });
+        sharedTree = choice === "merge" ? mergeTree : overwriteTree;
+        currentState = {
+          ...currentState,
+          sync: {
+            phase: "synced",
+            pending: 0,
+            lastSuccessMs: Date.UTC(2026, 11, 4, 10, 0, 0),
+            awaitingInitialChoice: false,
+          },
+        };
+        return { ok: true, state: currentState };
+      },
+      async getBookmarkTree(profileId?: string) {
+        treeCalls.push(profileId);
+        return {
+          ok: true,
+          state: currentState,
+          data: profileId === "prof-iso" ? isolatedTree : sharedTree,
+        };
+      },
+      async syncNow() {
+        return { ok: true, state: currentState };
+      },
+      async profileStatus(profileId: string) {
+        return {
+          ok: true,
+          state: currentState,
+          process: { profileId, status: "stopped", generation: null, pid: null, readyMs: null },
+        };
+      },
+      onSyncStatusChanged(listener: (event: unknown) => void) {
+        syncListeners.add(listener);
+        return () => { syncListeners.delete(listener); };
+      },
+      onAuthStateChanged(listener: (state: unknown) => void) {
+        authListeners.add(listener);
+        return () => { authListeners.delete(listener); };
+      },
+      onOpenAccount() {
+        return () => {};
+      },
+    };
+  });
+
+  await page.goto(server.url);
+  await page.getByRole("button", { name: "书签云同步" }).click();
+  await expect(page.locator(".tree")).toContainText("SDK 云端书签");
+  await expect(page.locator(".tree")).toContainText("归档文件夹");
+  await expect(page.locator(".tree")).toContainText("嵌套子书签");
+
+  // 1. Push onSyncStatusChanged with awaitingInitialChoice -> opens conflict modal & updates sync bar
+  await page.evaluate(() => {
+    (window as unknown as { __emitSyncStatus: (e: unknown) => void }).__emitSyncStatus({
+      scopeId: "00000000-0000-0000-0000-000000000000",
+      awaitingInitialChoice: true,
+      state: {
+        phase: "offline_pending",
+        pending: 5,
+        lastSuccessMs: null,
+        awaitingInitialChoice: true,
+      },
+    });
+  });
+
+  const modal = page.getByRole("dialog", { name: "首次登录书签冲突处理" });
+  await expect(modal).toBeVisible();
+  await expect(page.locator(".sync-bar")).toContainText("离线待同步");
+  await expect(page.locator(".sync-bar")).toContainText("5 项待上传");
+
+  // 2. Choose "merge" -> invokes resolveInitialBookmarks("merge") & refreshes real tree
+  await modal.getByRole("button", { name: "合并到账号书签" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator(".tree")).toContainText("SDK 云端书签");
+  await expect(page.locator(".tree")).toContainText("本地合并书签");
+
+  // 3. Switch to isolated profile bookmark space -> invokes getBookmarkTree("prof-iso")
+  await page.getByLabel("切换书签空间").selectOption("prof-iso");
+  await expect(page.locator(".tree")).toContainText("独立环境专属书签");
+  await page.getByLabel("切换书签空间").selectOption("account_shared");
+  await expect(page.locator(".tree")).toContainText("SDK 云端书签");
+
+  // 4. Push syncing -> synced transitions via onSyncStatusChanged
+  await page.evaluate(() => {
+    (window as unknown as { __emitSyncStatus: (e: unknown) => void }).__emitSyncStatus({
+      scopeId: "00000000-0000-0000-0000-000000000000",
+      state: { phase: "syncing", pending: 1, lastSuccessMs: null },
+    });
+  });
+  await expect(page.locator(".sync-bar")).toContainText("同步中");
+  await expect(page.locator(".sync-bar").getByRole("button", { name: "同步中…" })).toBeDisabled();
+
+  await page.evaluate(() => {
+    (window as unknown as { __emitSyncStatus: (e: unknown) => void }).__emitSyncStatus({
+      scopeId: "00000000-0000-0000-0000-000000000000",
+      state: { phase: "synced", pending: 0, lastSuccessMs: Date.UTC(2026, 11, 4, 10, 5, 0) },
+    });
+  });
+  await expect(page.locator(".sync-bar")).toContainText("已同步");
+
+  // 5. Trigger initial choice again and choose "overwrite" -> invokes resolveInitialBookmarks("overwrite")
+  await page.evaluate(() => {
+    (window as unknown as { __emitSyncStatus: (e: unknown) => void }).__emitSyncStatus({
+      scopeId: "00000000-0000-0000-0000-000000000000",
+      awaitingInitialChoice: true,
+      state: { phase: "offline_pending", pending: 2, lastSuccessMs: null, awaitingInitialChoice: true },
+    });
+  });
+  await expect(modal).toBeVisible();
+  await modal.getByRole("button", { name: "以云端覆盖本地" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator(".tree")).toContainText("SDK 云端书签");
+  await expect(page.locator(".tree")).not.toContainText("本地合并书签");
+
+  // 6. Push onAuthStateChanged("revoked") -> navigates to Account, shows revocation error, clears tree
+  await page.evaluate(() => {
+    (window as unknown as { __emitAuthState: (s: unknown) => void }).__emitAuthState({
+      account: null,
+      authStatus: "revoked",
+    });
+  });
+  await expect(page.getByRole("heading", { name: "登录 Vanta" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("当前设备会话已被吊销，请重新登录。");
+  await page.getByRole("button", { name: "书签云同步" }).click();
+  await expect(page.getByRole("heading", { name: "登录后查看云端书签" })).toBeVisible();
+
+  const resolveCalls = await page.evaluate(
+    () => (window as unknown as { __resolveCalls: Array<{ choice: string }> }).__resolveCalls
+  );
+  expect(resolveCalls.map(c => c.choice)).toEqual(["merge", "overwrite"]);
+  const treeCalls = await page.evaluate(
+    () => (window as unknown as { __treeCalls: Array<string | undefined> }).__treeCalls
+  );
+  expect(treeCalls).toContain("prof-iso");
+  expect(cspErrors).toEqual([]);
+});

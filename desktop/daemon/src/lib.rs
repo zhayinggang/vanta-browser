@@ -1,6 +1,7 @@
 pub mod bookmarks;
 pub mod catalog;
 pub mod credentials;
+pub mod diagnostics;
 pub mod extensions;
 pub mod ipc;
 pub mod mcp;

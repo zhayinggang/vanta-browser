@@ -1,5 +1,7 @@
+import { useState } from "react";
 import type { ProfileSummary } from "../ipc";
 import { DesktopConnections } from "../components/DesktopConnections";
+
 interface Props {
   profiles: ProfileSummary[];
   account: string | null;
@@ -8,7 +10,47 @@ interface Props {
   onNotify(message: string): void;
 }
 
+interface DiagnosticsResult {
+  pathSummary: string;
+  includedReports: number;
+  filteredReports: number;
+}
+
 export function Settings({ theme, onThemeChange, onNotify, profiles, account }: Props) {
+  const [exporting, setExporting] = useState(false);
+  const [diagResult, setDiagResult] = useState<DiagnosticsResult | null>(null);
+  const [diagError, setDiagError] = useState("");
+
+  async function handleExportDiagnostics() {
+    if (!window.vanta?.exportDiagnostics) {
+      onNotify("本地守护进程未连接，无法导出诊断包。");
+      return;
+    }
+    setExporting(true);
+    setDiagError("");
+    try {
+      const reply = await window.vanta.exportDiagnostics();
+      if (!reply.ok) {
+        const msg =
+          reply.error === "unauthorized"
+            ? "会话已变更，请重新登录后再导出诊断包。"
+            : reply.error === "stale_workspace"
+              ? "工作区已切换，请刷新页面后重试。"
+              : "导出脱敏诊断包失败，请检查本地守护进程状态。";
+        setDiagError(msg);
+        return;
+      }
+      setDiagResult(reply.diagnostics);
+      onNotify(
+        `已导出脱敏诊断包：${reply.diagnostics.pathSummary}（汇总 ${reply.diagnostics.includedReports} 份，滤除 ${reply.diagnostics.filteredReports} 份）`
+      );
+    } catch {
+      setDiagError("本地守护进程连接异常，诊断包导出未完成。");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="page-stack">
       <div className="page-head">
@@ -20,7 +62,9 @@ export function Settings({ theme, onThemeChange, onNotify, profiles, account }: 
         </div>
       </div>
 
-      {window.vanta?.getDesktopSettings && <DesktopConnections key={account} profiles={profiles} account={account} />}
+      {window.vanta?.getDesktopSettings && (
+        <DesktopConnections key={account} profiles={profiles} account={account} />
+      )}
 
       <div className="grid-2">
         <section className="card stack-md">
@@ -54,7 +98,7 @@ export function Settings({ theme, onThemeChange, onNotify, profiles, account }: 
             <span className="badge ok">三层 Patch 队列</span>
           </div>
           <p className="subtle-text">
-            季度平滑跟进 Chromium 稳定版，支持差分灰度更新与回退，回退保留配置与本地未发队列。
+            季度平滑跟进 Chromium 稳定版，支持差分灰度更新与回退；诊断导出自动过滤站点 URL、代理密码与认证凭据。
           </p>
           <div className="actions-row">
             <button
@@ -67,11 +111,23 @@ export function Settings({ theme, onThemeChange, onNotify, profiles, account }: 
             <button
               type="button"
               className="btn btn-subtle btn-sm"
-              onClick={() => onNotify("脱敏 Crashpad 诊断包导出将在 T-405 接入。")}
+              disabled={exporting}
+              onClick={() => void handleExportDiagnostics()}
             >
-              导出脱敏诊断包
+              {exporting ? "导出中…" : "导出脱敏诊断包"}
             </button>
           </div>
+          {diagError && (
+            <div role="alert" className="error-banner">
+              <span>{diagError}</span>
+            </div>
+          )}
+          {diagResult && (
+            <div role="status" className="notice-banner">
+              已生成 <span className="mono">{diagResult.pathSummary}</span>（纳入{" "}
+              {diagResult.includedReports} 份报告，滤除 {diagResult.filteredReports} 份无效/受限文件）
+            </div>
+          )}
         </section>
 
         <section className="card field-full stack-md">

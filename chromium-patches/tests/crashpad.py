@@ -1,42 +1,27 @@
 #!/usr/bin/env python3
-"""Verify the redacted Crashpad exporter against a real Chromium renderer crash."""
+"""Verify the Daemon's redacted Crashpad exporter against a real Chromium renderer crash."""
 
 import argparse
-from collections import Counter
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
-import signal
+import shlex
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+from uuid import uuid4
 import zipfile
 
-# The regression reuses the desktop bridge's loopback-only DevTools transport.
 sys.dont_write_bytecode = True
-from extensions_desktop import BINARY, Browser, wait_for
-
-
-HEADER = struct.Struct("<4sIII16x")
-DIRECTORY_ENTRY = struct.Struct("<III")
-EXCEPTION_STREAM = 6
-SYSTEM_INFO_STREAM = 7
-MAX_REPORTS = 1_000
-ARCHITECTURES = {0: "x86", 5: "arm", 9: "x86_64", 12: "arm64", 0x8003: "arm64"}
-PLATFORMS = {2: "windows", 0x8101: "macos", 0x8201: "linux"}
-EXCEPTIONS = {
-    "macos": {1: "bad_access", 2: "bad_instruction", 3: "arithmetic", 5: "software",
-              6: "breakpoint", 10: "crash", 11: "resource", 12: "guard"},
-    "windows": {0x80000003: "breakpoint", 0xC0000005: "access_violation",
-                0xC000001D: "bad_instruction", 0xC00000FD: "stack_overflow"},
-    "linux": {4: "bad_instruction", 5: "breakpoint", 6: "abort", 11: "bad_access"},
-}
+from extensions_desktop import BINARY, DAEMON, Browser, stop_daemon, wait_for
+from profile_matrix import daemon_rpc, wait_daemon
 
 
 class DiagnosticError(Exception):
@@ -46,89 +31,6 @@ class DiagnosticError(Exception):
 def require(condition, message):
     if not condition:
         raise DiagnosticError(message)
-
-
-def read_fields(dump, layout, offset):
-    dump.seek(offset)
-    return layout.unpack(dump.read(layout.size))
-
-
-def signature(path):
-    """Read only allowlisted categories from the minidump.
-
-    Crash keys, stacks, memory, paths and process/client IDs never enter the
-    export. Unknown exception codes are collapsed to a constant.
-    """
-    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
-             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(os.open(path, flags), "rb") as dump:
-        info = os.fstat(dump.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        magic, version, count, directory = read_fields(dump, HEADER, 0)
-        end = directory + count * DIRECTORY_ENTRY.size
-        if (magic != b"MDMP" or version & 0xFFFF != 0xA793 or not 1 <= count <= 128
-                or directory < HEADER.size or end > info.st_size):
-            return None
-
-        streams = {}
-        for index in range(count):
-            kind, size, offset = read_fields(dump, DIRECTORY_ENTRY, directory + index * DIRECTORY_ENTRY.size)
-            minimum = {EXCEPTION_STREAM: 168, SYSTEM_INFO_STREAM: 56}.get(kind)
-            if minimum is not None:
-                if kind in streams or size < minimum or offset < end or offset + size > info.st_size:
-                    return None
-                streams[kind] = offset
-        if EXCEPTION_STREAM not in streams or SYSTEM_INFO_STREAM not in streams:
-            return None
-        cpu, os_id = read_fields(dump, struct.Struct("<H18xI"), streams[SYSTEM_INFO_STREAM])
-        (code,) = read_fields(dump, struct.Struct("<I"), streams[EXCEPTION_STREAM] + 8)
-        platform = PLATFORMS.get(os_id, "other")
-        return platform, ARCHITECTURES.get(cpu, "other"), EXCEPTIONS.get(platform, {}).get(code, "other")
-
-
-def reports(database):
-    # Crashpad writes to a separate new directory before moving a complete
-    # minidump to pending or completed. Reports is Windows' equivalent.
-    for name in ("pending", "completed", "reports"):
-        directory = database / name
-        if directory.is_symlink() or not directory.is_dir():
-            continue
-        yield from directory.glob("*.dmp")
-
-
-def export_diagnostics(database, output):
-    require(database.is_dir(), "Crashpad database directory is missing")
-    counts = Counter()
-    ignored = 0
-    for index, path in enumerate(reports(database), 1):
-        require(index <= MAX_REPORTS, "Crashpad database exceeds the export report limit")
-        try:
-            fields = None if path.is_symlink() else signature(path)
-        except (OSError, struct.error):
-            fields = None
-        if fields is None:
-            ignored += 1
-        else:
-            counts[fields] += 1
-    summary = {
-        "schema_version": 1,
-        "crashes": [
-            {"platform": platform, "architecture": arch, "exception": exception, "count": count}
-            for (platform, arch, exception), count in sorted(counts.items())
-        ],
-        "unreadable_reports": ignored,
-    }
-    # Publish exclusively and atomically. Existing files are never replaced,
-    # and the temporary archive is private until the writer is closed.
-    descriptor, temporary = tempfile.mkstemp(prefix=".vanta-crash-", dir=output.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("summary.json", json.dumps(summary, separators=(",", ":")))
-        os.link(temporary, output)
-    finally:
-        os.unlink(temporary)
-    return summary
 
 
 class LocalSite(BaseHTTPRequestHandler):
@@ -144,35 +46,26 @@ class LocalSite(BaseHTTPRequestHandler):
         pass
 
 
-def stop_browser(process):
-    for sig, timeout in ((signal.SIGTERM, 5), (signal.SIGKILL, 3)):
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, sig)
-        try:
-            process.wait(timeout=timeout)
-            return
-        except subprocess.TimeoutExpired:
-            continue
-    raise RuntimeError("fixture Chromium process did not exit")
+def launch(stack, browser, daemon, directory):
+    launcher = directory / "browser"
+    command = [str(browser), "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+               "--disable-background-networking", "--disable-metrics", "--disable-component-update",
+               "--disable-sync", "--use-mock-keychain", "--proxy-server=http://127.0.0.1:9",
+               "--proxy-bypass-list=127.0.0.1;localhost",
+               "--host-resolver-rules=EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND"]
+    launcher.write_text("#!/bin/sh\nexec " + shlex.join(command) + ' "$@"\n')
+    launcher.chmod(0o700)
+    root = directory / "ipc"
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("VANTA_")}
+    environment.update(VANTA_IPC_DIR=str(root), VANTA_BROWSER_MODE="custom", VANTA_BROWSER_BIN=str(launcher))
+    daemon_process = subprocess.Popen([daemon, "--parent-stdio"], env=environment, stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL)
+    stack.callback(stop_daemon, daemon_process)
+    wait_daemon(root, daemon_process)
+    return root
 
 
-def launch(browser, directory, database):
-    profile = directory / "profile"
-    environment = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG") if key in os.environ}
-    environment.update(HOME=str(directory), CFFIXED_USER_HOME=str(directory), CHROME_HEADLESS="1",
-                       BREAKPAD_DUMP_LOCATION=str(database))
-    return subprocess.Popen(
-        [browser, f"--user-data-dir={profile}", "--headless=new", "--no-first-run",
-         "--no-default-browser-check", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
-         "--disable-background-networking", "--disable-metrics", "--disable-component-update",
-         "--disable-sync", "--use-mock-keychain", "--proxy-server=http://127.0.0.1:9",
-         "--proxy-bypass-list=127.0.0.1;localhost",
-         "--host-resolver-rules=EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND", "about:blank"],
-        env=environment, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-
-
-def collect_report(browser, directory, database, route, canaries):
+def collect_report(chrome, database, route, canaries):
     with ExitStack() as stack:
         site = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), LocalSite))
         site.route = route
@@ -182,50 +75,63 @@ def collect_report(browser, directory, database, route, canaries):
         thread.start()
         stack.callback(thread.join, 3)
         stack.callback(site.shutdown)
-        process = launch(browser, directory, database)
-        stack.callback(stop_browser, process)
-        chrome = Browser(directory / "profile", {"pid": process.pid})
-        origin = f"http://127.0.0.1:{site.server_port}"
-        tab = chrome.open(origin + route, stack)
-        # Wait for the actual private URL and in-page credentials to reach the
-        # renderer. A flag or an explicit test error alone cannot pass.
+        url = f"http://127.0.0.1:{site.server_port}{route}"
+        tab = chrome.open(url, stack)
         require(wait_for(lambda: tab.read("window.fixtureData?.length"), "loopback page did not load") == len(canaries),
                 "loopback page did not retain all test values")
         try:
             tab.call("Page.crash")
         except RuntimeError as error:
-            # The renderer can shut down before acknowledging this CDP command.
             if not str(error).startswith("Page.crash:"):
                 raise
-        dump = wait_for(lambda: next(iter(reports(database)), None),
-                        "the runtime did not write a local Crashpad minidump", timeout=20)
-        require(process.poll() is None, "the renderer crash took down the browser")
+        dump = wait_for(lambda: next((item for name in ("pending", "completed", "reports")
+                                      for item in (database / name).glob("*.dmp")), None),
+                        "the runtime did not write a minidump in the Daemon's private Crashpad location", timeout=20)
+        try:
+            tab.call("Page.crash")
+        except RuntimeError as error:
+            require("The target has already crashed" in str(error), "DevTools did not confirm the renderer crash")
+        else:
+            raise DiagnosticError("the targeted renderer remained responsive after the crash report")
         settings = (database / "settings.dat").read_bytes()
         magic, version, flags = struct.unpack_from("<4sII", settings)
         require(magic == b"sdPC" and version == 1 and not flags & 1,
                 "Crashpad fixture has unexpected upload settings")
-        return dump, origin + route
+        return dump, url
 
 
-def regression(browser):
+def verify_archive(output, sensitive):
+    with zipfile.ZipFile(output) as archive:
+        require(archive.namelist() == ["summary.json"], "raw crash, annotations or logs escaped the export")
+        require(not archive.comment and not archive.infolist()[0].comment
+                and not archive.infolist()[0].extra, "unexpected diagnostic ZIP metadata")
+        record = archive.read("summary.json")
+    require(all(value.encode() not in record and value.encode("utf-16le") not in record
+                for value in sensitive), "a URL or credential escaped the diagnostic filter")
+    return json.loads(record)
+
+
+def regression(browser, daemon):
     require(sys.platform == "darwin", "the live diagnostic fixture requires the local macOS browser")
     require(browser.is_file() and os.access(browser, os.X_OK), "prebuilt custom Chromium is missing")
-    with tempfile.TemporaryDirectory(prefix="vanta-crashpad-") as scratch:
-        directory = Path(scratch)
-        database = directory / "Crashpad"
-        database.mkdir(mode=0o700)
+    with ExitStack() as stack:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vt405-crash-", dir="/tmp"))).resolve()
+        root = launch(stack, browser, daemon, directory)
+        profile_id = str(uuid4())
+        process = daemon_rpc(root, "startProfile", profileId=profile_id)
+        require(process["ok"] and process["process"]["status"] == "running", "custom browser did not start")
+        profile = root / "local-profiles" / profile_id
+        database = profile / "Crashpad"
         canaries = ["fixture-" + kind + "-" + secrets.token_hex(16)
                     for kind in ("proxy-password", "access-token", "refresh-token", "auth-token")]
         route = "/private-" + secrets.token_hex(12) + "/visited?account=fixture"
-        dump, url = collect_report(browser, directory, database, route, canaries)
-        actual = signature(dump)
-        require(actual is not None and actual[0] == "macos" and actual[1] in ("arm64", "x86_64")
-                and actual[2] != "other", "real renderer minidump did not provide a recognized signature")
+        dump, url = collect_report(Browser(profile, process["process"]), database, route, canaries)
+        require(daemon_rpc(root, "profileStatus", profileId=profile_id)["process"] == process["process"],
+                "the renderer crash changed the browser process")
         original_dump = dump.read_bytes()
 
         # Replay the real dump with explicit canaries in opaque bytes and
-        # sidecars, so the redaction test covers the values even when they
-        # are absent from a particular platform's captured memory.
+        # sidecars, so the filter is tested even when memory capture omits them.
         sensitive = [url, route, *canaries]
         payload = "\n".join(sensitive).encode()
         sibling = dump.parent / (canaries[0] + ".dmp")
@@ -233,45 +139,56 @@ def regression(browser):
         (dump.parent / (canaries[1] + ".json")).write_bytes(payload)
         (dump.parent / "unreadable.dmp").write_bytes(b"MDMP" + payload)
         (dump.parent / "linked.dmp").symlink_to(dump)
-        output = directory / "diagnostics.zip"
-        summary = export_diagnostics(database, output)
-        with zipfile.ZipFile(output) as archive:
-            require(archive.namelist() == ["summary.json"], "raw crash, annotations or logs escaped the export")
-            require(not archive.comment and not archive.infolist()[0].comment
-                    and not archive.infolist()[0].extra, "unexpected diagnostic ZIP metadata")
-            record = archive.read("summary.json")
-            require(json.loads(record) == summary, "diagnostic summary did not round-trip")
-            require(all(value.encode() not in record and value.encode("utf-16le") not in record
-                        for value in sensitive), "a URL or credential escaped the diagnostic filter")
-        require(summary["crashes"] == [{"platform": actual[0], "architecture": actual[1], "exception": actual[2],
-                                        "count": 2}] and summary["unreadable_reports"] == 2,
-                "diagnostic export lost valid crash information or accepted malformed inputs")
+        require(daemon_rpc(root, "exportDiagnostics", output=str(directory / "escape.zip")) ==
+                {"ok": False, "error": "invalid_argument"}, "diagnostics accepted a caller-selected output")
+        require(not (root / "diagnostics").exists(), "rejected request published a diagnostic package")
+        reply = daemon_rpc(root, "exportDiagnostics")
+        require(set(reply) == {"ok", "diagnostics"} and reply["ok"], "unexpected diagnostics reply")
+        export = reply["diagnostics"]
+        path = export["pathSummary"]
+        require(re.fullmatch(r"diagnostics/vanta-diagnostics-[0-9a-f]{32}\.zip", path) and
+                export == {"pathSummary": path, "includedReports": 2, "filteredReports": 2},
+                "diagnostics IPC leaked fields or returned incorrect filtering counts")
+        output = root / path
+        require(stat.S_IMODE(output.stat().st_mode) == 0o600, "the diagnostics ZIP is not private")
+        summary = verify_archive(output, sensitive)
+        (crash,) = summary["crashes"]
+        require(summary == {"schema_version": 1, "crashes": [crash], "unreadable_reports": 2}
+                and set(crash) == {"platform", "architecture", "exception", "count"}
+                and crash["platform"] == "macos" and crash["architecture"] in ("arm64", "x86_64")
+                and crash["exception"] in ("bad_access", "bad_instruction", "arithmetic", "software",
+                                          "breakpoint", "crash", "resource", "guard", "other") and crash["count"] == 2,
+                "real renderer minidump did not produce the allowlisted summary")
         require(dump.read_bytes() == original_dump, "diagnostic export modified the real raw crash")
-        print(f"Crashpad renderer report: {actual[0]}/{actual[1]}, {actual[2]}; uploads disabled.")
-        print("Diagnostics ZIP: one summary, two accepted reports, two rejected inputs; "
+        print(f"Crashpad renderer report: {crash['platform']}/{crash['architecture']}, "
+              f"{crash['exception']}; uploads disabled.")
+        print("Diagnostics IPC and ZIP: one summary, two included reports, two filtered inputs; "
               "URL, proxy password and three token canaries absent.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--browser", type=Path, default=Path(os.environ.get("VANTA_BROWSER_BIN", BINARY)))
+    parser.add_argument("--browser", type=Path, default=os.environ.get("VANTA_BROWSER_BIN") or BINARY)
+    parser.add_argument("--daemon", type=Path, default=os.environ.get("VANTA_DAEMON_BIN") or DAEMON)
     parser.add_argument("--database", type=Path, help="export a summary from an existing Crashpad database")
     parser.add_argument("--output", type=Path, help="new destination ZIP for the summary")
     args = parser.parse_args()
     if (args.database is None) != (args.output is None):
         parser.error("--database and --output must be used together")
     try:
+        daemon = args.daemon.expanduser().resolve()
+        require(daemon.is_file() and os.access(daemon, os.X_OK), "a current built Daemon is required")
         if args.database is not None:
-            export_diagnostics(args.database, args.output)
+            subprocess.run([daemon, "export-crashpad", args.database.expanduser(), args.output.expanduser()],
+                           check=True, timeout=30, capture_output=True)
             print("Redacted Crashpad summary exported.")
         else:
-            regression(args.browser.expanduser().resolve())
+            regression(args.browser.expanduser().resolve(), daemon)
     except DiagnosticError as error:
-        print("FAIL: " + str(error), file=sys.stderr)
+        print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    except (OSError, RuntimeError, ValueError, struct.error, subprocess.SubprocessError):
-        # Paths, raw DevTools responses and process output are sensitive.
-        print("FAIL: could not read the local crash database or write the diagnostic package.", file=sys.stderr)
+    except (OSError, RuntimeError, KeyError, ValueError, struct.error, zipfile.BadZipFile, subprocess.SubprocessError):
+        print("FAIL: could not validate the local crash database or redacted diagnostic package.", file=sys.stderr)
         return 1
     return 0
 

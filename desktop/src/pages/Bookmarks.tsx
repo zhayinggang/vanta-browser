@@ -73,12 +73,22 @@ export function Bookmarks({
   if (hasRealTree) {
     const barRoot = bookmarkNodes.find(n => n.rootKind === "bookmark_bar");
     const otherRoot = bookmarkNodes.find(n => n.rootKind === "other");
+    const byId = new Map(bookmarkNodes.map(n => [n.id, n]));
+    const resolveRoot = (node: BookmarkNode): "bar" | "other" => {
+      let cur: BookmarkNode | undefined = node;
+      const seen = new Set<string>();
+      while (cur && cur.parentId && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (otherRoot && cur.parentId === otherRoot.id) return "other";
+        if (barRoot && cur.parentId === barRoot.id) return "bar";
+        cur = byId.get(cur.parentId);
+      }
+      return "bar";
+    };
     const nonRoots = bookmarkNodes.filter(n => n.rootKind === null);
-    barRealNodes = nonRoots.filter(n => !otherRoot || n.parentId !== otherRoot.id && (!barRoot || n.parentId === barRoot.id || n.parentId !== null));
-    otherRealNodes = otherRoot ? nonRoots.filter(n => n.parentId === otherRoot.id) : [];
-    if (barRoot) {
-      const otherIds = new Set(otherRealNodes.map(n => n.id));
-      barRealNodes = nonRoots.filter(n => !otherIds.has(n.id));
+    for (const node of nonRoots) {
+      if (resolveRoot(node) === "other") otherRealNodes.push(node);
+      else barRealNodes.push(node);
     }
   }
 

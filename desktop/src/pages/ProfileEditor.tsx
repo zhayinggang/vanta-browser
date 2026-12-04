@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { ProfileRuntimeInput, ProfileSummary } from "../ipc";
+import type { CloudFingerprint, CloudPlatform, ProfileRuntimeInput, ProfileSummary } from "../ipc";
 import {
+  cloudFingerprintToMeta,
   DEFAULT_PROFILE_META,
   validateAndBuildRuntime,
 } from "../profileMeta";
@@ -15,7 +16,8 @@ interface Props {
     runtime: ProfileRuntimeInput,
     meta: ProfileLocalMeta
   ): Promise<boolean>;
-  onSaveTemplate(template: ProfileTemplate): void;
+  onSaveTemplate(template: ProfileTemplate): void | Promise<boolean>;
+  onGenerateProfile?(platform: CloudPlatform): Promise<CloudFingerprint | null>;
   onCancel(): void;
   onNotify(message: string): void;
 }
@@ -54,6 +56,7 @@ export function ProfileEditor({
   busy,
   onSave,
   onSaveTemplate,
+  onGenerateProfile,
   onCancel,
   onNotify,
 }: Props) {
@@ -88,7 +91,35 @@ export function ProfileEditor({
   const [fontMode, setFontMode] = useState<"native" | "allowlist" | "empty">(baseMeta.fontMode);
   const [fontListText, setFontListText] = useState(baseMeta.fontListText);
 
-  function randomize() {
+  async function randomize() {
+    if (onGenerateProfile) {
+      const platform: CloudPlatform = uaPlatform === "Windows" ? "windows" : "macos";
+      const fp = await onGenerateProfile(platform);
+      if (fp) {
+        const nextMeta = cloudFingerprintToMeta(fp, {
+          ...baseMeta,
+          languagesText,
+          timezone,
+          webrtcPolicy,
+          uaPlatform,
+          fontMode,
+          fontListText,
+          seed,
+          gpu,
+        });
+        setLanguagesText(nextMeta.languagesText);
+        setTimezone(nextMeta.timezone);
+        setWebrtcPolicy(nextMeta.webrtcPolicy);
+        setUaPlatform(nextMeta.uaPlatform);
+        setFontMode(nextMeta.fontMode);
+        setFontListText(nextMeta.fontListText);
+        setSeed(nextMeta.seed);
+        setGpu(nextMeta.gpu);
+        setFormError("");
+        onNotify("已通过云端模板接口重新生成指纹参数预览。");
+      }
+      return;
+    }
     const nextSeed = SEEDS[(SEEDS.indexOf(seed) + 1) % SEEDS.length];
     const nextGpu = GPUS[(GPUS.indexOf(gpu) + 1) % GPUS.length];
     const nextTz = TIMEZONES[(TIMEZONES.indexOf(timezone) + 1) % TIMEZONES.length];
@@ -186,10 +217,10 @@ export function ProfileEditor({
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
             返回列表
           </button>
-          <button type="button" className="btn btn-subtle" onClick={randomize}>
+          <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => void randomize()}>
             一键随机生成
           </button>
-          <button type="button" className="btn btn-subtle" onClick={handleSaveAsTemplate}>
+          <button type="button" className="btn btn-subtle" disabled={busy} onClick={handleSaveAsTemplate}>
             存为模板
           </button>
           <button
@@ -362,7 +393,7 @@ export function ProfileEditor({
                 value={timezone}
                 onChange={e => setTimezone(e.target.value)}
               >
-                {TIMEZONES.map(tz => (
+                {(TIMEZONES.includes(timezone) ? TIMEZONES : [timezone, ...TIMEZONES]).map(tz => (
                   <option key={tz} value={tz}>{tz}</option>
                 ))}
               </select>

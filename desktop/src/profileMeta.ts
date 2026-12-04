@@ -1,5 +1,13 @@
 import { storageKey } from "./storage";
-import type { ProfilePreferences, ProfileProxy, ProfileRuntimeInput, ProfileUserAgent } from "./ipc";
+import type {
+  CloudFingerprint,
+  CloudPlatform,
+  CloudProfileTemplate,
+  ProfilePreferences,
+  ProfileProxy,
+  ProfileRuntimeInput,
+  ProfileUserAgent,
+} from "./ipc";
 
 /** Non-sensitive profile metadata cached locally for editor prefill. Passwords are NEVER stored here. */
 export interface ProfileLocalMeta {
@@ -29,6 +37,7 @@ export interface ProfileTemplate {
   hardware: string;
   tag: string;
   builtin?: boolean;
+  cloud?: boolean;
   bookmarkMode: "account_shared" | "profile_isolated";
   meta: ProfileLocalMeta;
 }
@@ -194,6 +203,102 @@ export function saveCustomTemplates(list: ProfileTemplate[]): void {
   } catch {
     // Ignore storage write error.
   }
+}
+
+export function cloudFingerprintToMeta(
+  fp: CloudFingerprint,
+  base: ProfileLocalMeta = DEFAULT_PROFILE_META
+): ProfileLocalMeta {
+  const uaPlatform: "macOS" | "Windows" =
+    fp.platform === "windows" ? "Windows" : "macOS";
+  const languagesText = fp.languages?.length
+    ? fp.languages.join(", ")
+    : base.languagesText;
+  const timezone = fp.timezone || base.timezone;
+  const webrtcPolicy = fp.webrtc_policy ?? base.webrtcPolicy;
+  let fontMode: "native" | "allowlist" | "empty" = base.fontMode;
+  let fontListText = base.fontListText;
+  if (Array.isArray(fp.font_families)) {
+    if (fp.font_families.length === 0) {
+      fontMode = "empty";
+      fontListText = "";
+    } else {
+      fontMode = "allowlist";
+      fontListText = fp.font_families.join(", ");
+    }
+  }
+  return {
+    ...base,
+    languagesText,
+    timezone,
+    webrtcPolicy,
+    uaPlatform,
+    fontMode,
+    fontListText,
+    seed: fp.profile_seed || base.seed,
+    gpu: fp.graphics?.webgl_renderer || base.gpu,
+  };
+}
+
+export function cloudTemplateToProfileTemplate(tpl: CloudProfileTemplate): ProfileTemplate {
+  const meta = cloudFingerprintToMeta(tpl.fingerprint, {
+    ...DEFAULT_PROFILE_META,
+    templateName: tpl.name,
+  });
+  const platformLabel =
+    tpl.fingerprint.platform === "windows"
+      ? "Windows"
+      : tpl.fingerprint.platform === "android"
+        ? "Android"
+        : "macOS";
+  const gpuLabel = tpl.fingerprint.graphics?.webgl_renderer || meta.gpu;
+  const seedLabel = tpl.fingerprint.profile_seed || meta.seed;
+  return {
+    id: tpl.id,
+    name: tpl.name,
+    os: `${platformLabel} · 云端版本化模板`,
+    hardware: `${gpuLabel} · ${seedLabel}`,
+    tag: "云端模板",
+    builtin: false,
+    cloud: true,
+    bookmarkMode: "account_shared",
+    meta,
+  };
+}
+
+export function metaToCloudFingerprint(
+  meta: ProfileLocalMeta,
+  runtime?: ProfileRuntimeInput
+): CloudFingerprint {
+  const platform: CloudPlatform = meta.uaPlatform === "Windows" ? "windows" : "macos";
+  const fp: CloudFingerprint = {
+    schema_version: 1,
+    platform,
+    webrtc_policy: runtime?.fingerprint?.webrtc_policy ?? meta.webrtcPolicy,
+  };
+  const langs =
+    runtime?.fingerprint?.languages ??
+    meta.languagesText
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean);
+  if (langs.length > 0) fp.languages = langs;
+  const tz = runtime?.fingerprint?.timezone ?? meta.timezone;
+  if (tz) fp.timezone = tz;
+  if (runtime?.fingerprint?.font_families !== undefined && runtime.fingerprint.font_families !== null) {
+    fp.font_families = runtime.fingerprint.font_families;
+  } else if (meta.fontMode === "empty") {
+    fp.font_families = [];
+  } else if (meta.fontMode === "allowlist") {
+    const fonts = meta.fontListText
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (fonts.length > 0) fp.font_families = fonts;
+  }
+  if (meta.seed) fp.profile_seed = meta.seed;
+  if (meta.gpu) fp.graphics = { webgl_renderer: meta.gpu };
+  return fp;
 }
 
 export interface ValidationResult {

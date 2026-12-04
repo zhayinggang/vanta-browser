@@ -20,8 +20,11 @@ import type {
 } from "./ipc";
 import {
   BUILTIN_TEMPLATES,
+  cloudFingerprintToMeta,
+  cloudTemplateToProfileTemplate,
   loadCustomTemplates,
   loadProfileMetaMap,
+  metaToCloudFingerprint,
   saveCustomTemplates,
   saveProfileMetaMap,
 } from "./profileMeta";
@@ -115,6 +118,7 @@ export function App() {
   const [localProfiles, setLocalProfiles] = useState<ProfileSummary[]>(loadLocalProfiles);
   const [profileMeta, setProfileMeta] = useState<Record<string, ProfileLocalMeta>>(loadProfileMetaMap);
   const [customTemplates, setCustomTemplates] = useState<ProfileTemplate[]>(loadCustomTemplates);
+  const [cloudTemplates, setCloudTemplates] = useState<ProfileTemplate[]>([]);
   const [processes, setProcesses] = useState<Record<string, ProfileProcess>>({});
   const [pendingIds, setPendingIds] = useState<Record<string, "starting" | "stopping">>({});
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
@@ -162,10 +166,17 @@ export function App() {
     [localProfiles]
   );
 
-  const allTemplates = useMemo(
-    () => [...customTemplates, ...BUILTIN_TEMPLATES],
-    [customTemplates]
-  );
+  const allTemplates = useMemo(() => {
+    const map = new Map<string, ProfileTemplate>();
+    for (const tpl of cloudTemplates) map.set(tpl.id, tpl);
+    for (const tpl of customTemplates) {
+      if (!map.has(tpl.id)) map.set(tpl.id, tpl);
+    }
+    for (const tpl of BUILTIN_TEMPLATES) {
+      if (!map.has(tpl.id)) map.set(tpl.id, tpl);
+    }
+    return Array.from(map.values());
+  }, [cloudTemplates, customTemplates]);
 
   const currentBookmarkChoice: BookmarkInitialChoice = state.account
     ? bookmarkChoices[state.account] ?? "pending"
@@ -191,12 +202,14 @@ export function App() {
       if (auth.authStatus === "revoked") {
         setState(signedOut);
         setBookmarkNodes(null);
+        setCloudTemplates([]);
         setShowBookmarkChoiceModal(false);
         setPage("account");
         setError("当前设备会话已被吊销，请重新登录。");
       } else if (auth.authStatus === "signed_out") {
         setState(signedOut);
         setBookmarkNodes(null);
+        setCloudTemplates([]);
         setShowBookmarkChoiceModal(false);
       }
     });
@@ -225,6 +238,24 @@ export function App() {
       setBookmarkNodes(data);
     } catch {
       // Ignore if bookmark tree is not yet initialized.
+    }
+  }
+
+  async function refreshCloudTemplates(showError = false) {
+    if (!window.vanta?.listProfileTemplates) return;
+    try {
+      const { state: nextState, data } = await invokeData(api => api.listProfileTemplates());
+      setState(nextState);
+      setCloudTemplates(data.map(cloudTemplateToProfileTemplate));
+    } catch (e) {
+      if (e instanceof SessionError) {
+        setState(signedOut);
+        setCloudTemplates([]);
+        setPage("account");
+      }
+      if (showError) {
+        setError(e instanceof Error ? e.message : "加载云端模板失败。");
+      }
     }
   }
 
@@ -286,6 +317,7 @@ export function App() {
           setShowBookmarkChoiceModal(true);
         }
         await refreshBookmarkTree();
+        await refreshCloudTemplates();
       }
     })();
     return () => {
@@ -348,16 +380,7 @@ export function App() {
   }
 
   function toCloudFingerprint(runtime: ProfileRuntimeInput, meta: ProfileLocalMeta): CloudFingerprint {
-    const platform: CloudPlatform = meta.uaPlatform === "Windows" ? "windows" : "macos";
-    const fp: CloudFingerprint = {
-      schema_version: 1,
-      platform,
-    };
-    if (runtime.fingerprint?.languages?.length) fp.languages = runtime.fingerprint.languages;
-    if (runtime.fingerprint?.timezone) fp.timezone = runtime.fingerprint.timezone;
-    if (runtime.fingerprint?.webrtc_policy) fp.webrtc_policy = runtime.fingerprint.webrtc_policy;
-    if (runtime.fingerprint?.font_families) fp.font_families = runtime.fingerprint.font_families;
-    return fp;
+    return metaToCloudFingerprint(meta, runtime);
   }
 
   async function handleSaveProfile(
@@ -459,43 +482,151 @@ export function App() {
     return true;
   }
 
-  function openEditor(profile: ProfileSummary | null, presetMeta?: ProfileLocalMeta | null) {
-    setEditing(profile);
+  async function openEditor(profile: ProfileSummary | null, presetMeta?: ProfileLocalMeta | null) {
+    let resolvedMeta: ProfileLocalMeta | null = null;
     if (presetMeta !== undefined) {
-      setEditingMeta(presetMeta);
+      resolvedMeta = presetMeta;
     } else if (profile?.id) {
-      setEditingMeta(profileMeta[profile.id] ?? null);
-    } else {
-      setEditingMeta(null);
+      resolvedMeta = profileMeta[profile.id] ?? null;
+      if (!resolvedMeta && state.account && window.vanta?.getProfile && state.profiles.some(p => p.id === profile.id)) {
+        try {
+          const { state: nextState, data } = await invokeData(api => api.getProfile(profile.id));
+          setState(nextState);
+          resolvedMeta = cloudFingerprintToMeta(data.fingerprint);
+        } catch (e) {
+          if (e instanceof SessionError) {
+            setState(signedOut);
+            setPage("account");
+            setError(e.message);
+            return;
+          }
+        }
+      }
     }
+    setEditing(profile);
+    setEditingMeta(resolvedMeta);
     setEditorSessionKey(`${profile?.id || "new"}-${editorCounter.current++}`);
     setPage("editor");
   }
 
-  function handleSaveTemplate(template: ProfileTemplate) {
+  async function handleSaveTemplate(template: ProfileTemplate): Promise<boolean> {
+    if (state.account && window.vanta?.saveProfileTemplate) {
+      setBusy(true);
+      setError("");
+      try {
+        const { state: nextState, data } = await invokeData(api =>
+          api.saveProfileTemplate({
+            name: template.name,
+            fingerprint: metaToCloudFingerprint(template.meta),
+          })
+        );
+        setState(nextState);
+        const cloudTpl = cloudTemplateToProfileTemplate(data);
+        setCloudTemplates(prev => [cloudTpl, ...prev.filter(t => t.id !== cloudTpl.id)]);
+        notify(`已保存云端模板「${cloudTpl.name}」`);
+        return true;
+      } catch (e) {
+        if (e instanceof SessionError) {
+          setState(signedOut);
+          setCloudTemplates([]);
+          setPage("account");
+        }
+        setError(e instanceof Error ? e.message : "保存云端模板失败。");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    }
     setCustomTemplates(prev => {
       const next = [template, ...prev];
       saveCustomTemplates(next);
       return next;
     });
     notify(`已保存自定义模板「${template.name}」`);
+    return true;
   }
 
-  function handleCloneTemplate(template: ProfileTemplate) {
+  async function handleCloneTemplate(template: ProfileTemplate) {
+    const clonedName = `${template.name} (副本)`;
     const cloned: ProfileTemplate = {
       ...template,
       id: `tpl-clone-${Date.now().toString(36)}`,
-      name: `${template.name} (副本)`,
+      name: clonedName,
       tag: "自定义模板",
       builtin: false,
-      meta: { ...template.meta, templateName: `${template.name} (副本)` },
+      cloud: false,
+      meta: { ...template.meta, templateName: clonedName },
     };
+    if (state.account && window.vanta?.saveProfileTemplate) {
+      await handleSaveTemplate(cloned);
+      return;
+    }
     setCustomTemplates(prev => {
       const next = [cloned, ...prev];
       saveCustomTemplates(next);
       return next;
     });
     notify(`已克隆模板「${cloned.name}」`);
+  }
+
+  async function handleGenerateProfile(
+    platform: CloudPlatform,
+    templateId?: string
+  ): Promise<CloudFingerprint | null> {
+    if (!window.vanta?.generateProfile) return null;
+    setBusy(true);
+    setError("");
+    try {
+      const { state: nextState, data } = await invokeData(api =>
+        api.generateProfile(platform, templateId)
+      );
+      setState(nextState);
+      return data;
+    } catch (e) {
+      if (e instanceof SessionError) {
+        setState(signedOut);
+        setCloudTemplates([]);
+        setPage("account");
+      }
+      setError(e instanceof Error ? e.message : "云端生成指纹预览失败。");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyTemplate(template: ProfileTemplate) {
+    let nextMeta = template.meta;
+    if (state.account && window.vanta?.generateProfile) {
+      const platform: CloudPlatform = template.meta.uaPlatform === "Windows" ? "windows" : "macos";
+      const fp = await handleGenerateProfile(platform, template.cloud ? template.id : undefined);
+      if (!fp) return;
+      nextMeta = cloudFingerprintToMeta(fp, template.meta);
+    }
+    await openEditor(
+      {
+        id: "",
+        name: `${template.name.slice(0, 12)}-01`,
+        bookmarkMode: template.bookmarkMode,
+      },
+      nextMeta
+    );
+    notify(`已套用模板「${template.name}」参数`);
+  }
+
+  async function handleGenerateCloudProfile(platform: CloudPlatform) {
+    const fp = await handleGenerateProfile(platform);
+    if (!fp) return;
+    const nextMeta = cloudFingerprintToMeta(fp);
+    await openEditor(
+      {
+        id: "",
+        name: `Cloud-${platform.toUpperCase()}-01`,
+        bookmarkMode: "account_shared",
+      },
+      nextMeta
+    );
+    notify("已通过云端生成新环境指纹参数预览。");
   }
 
   function handleDeleteTemplate(id: string) {
@@ -510,9 +641,13 @@ export function App() {
   async function handleLogin(input: Parameters<typeof invoke>[0] extends never ? never : import("./ipc").LoginInput) {
     const result = await run(api => api.login(input), true);
     if (!result) return false;
-    if (result.account && !bookmarkChoices[result.account]) {
-      setBookmarkChoiceError("");
-      setShowBookmarkChoiceModal(true);
+    if (result.account) {
+      if (!bookmarkChoices[result.account]) {
+        setBookmarkChoiceError("");
+        setShowBookmarkChoiceModal(true);
+      }
+      await refreshBookmarkTree();
+      await refreshCloudTemplates();
     }
     return true;
   }
@@ -521,6 +656,8 @@ export function App() {
     const prevAccount = state.account;
     const result = await run(api => api.logout(clearLocalData));
     if (!result) return false;
+    setBookmarkNodes(null);
+    setCloudTemplates([]);
     if (clearLocalData && prevAccount) {
       setBookmarkChoices(prev => {
         const next = { ...prev };
@@ -638,7 +775,10 @@ export function App() {
                 type="button"
                 className="nav-btn"
                 aria-current={page === "templates" ? "page" : undefined}
-                onClick={() => setPage("templates")}
+                onClick={() => {
+                  setPage("templates");
+                  if (state.account) void refreshCloudTemplates();
+                }}
               >
                 <span>指纹模板库</span>
               </button>
@@ -757,8 +897,8 @@ export function App() {
               await refreshStatuses(allProfiles);
             }}
             onSync={() => void run(api => api.syncNow())}
-            onCreate={() => openEditor(null)}
-            onEdit={profile => openEditor(profile)}
+            onCreate={() => void openEditor(null)}
+            onEdit={profile => void openEditor(profile)}
             onDelete={handleDeleteProfile}
             onStart={profile => void handleStartProfile(profile)}
             onStop={profile => void handleStopProfile(profile)}
@@ -773,6 +913,9 @@ export function App() {
             busy={busy}
             onSave={handleSaveProfile}
             onSaveTemplate={handleSaveTemplate}
+            onGenerateProfile={
+              state.account && window.vanta?.generateProfile ? handleGenerateProfile : undefined
+            }
             onCancel={() => setPage("profiles")}
             onNotify={notify}
           />
@@ -781,20 +924,22 @@ export function App() {
         {page === "templates" && (
           <Templates
             templates={allTemplates}
-            onApplyTemplate={template => {
-              openEditor(
-                {
-                  id: "",
-                  name: `${template.name.slice(0, 12)}-01`,
-                  bookmarkMode: template.bookmarkMode,
-                },
-                template.meta
-              );
-              notify(`已套用模板「${template.name}」参数`);
-            }}
-            onCloneTemplate={handleCloneTemplate}
+            signedIn={Boolean(state.account)}
+            busy={busy}
+            onApplyTemplate={template => void handleApplyTemplate(template)}
+            onCloneTemplate={template => void handleCloneTemplate(template)}
             onDeleteTemplate={handleDeleteTemplate}
-            onCreateCustom={() => openEditor(null)}
+            onCreateCustom={() => void openEditor(null)}
+            onGenerateCloudProfile={
+              state.account && window.vanta?.generateProfile
+                ? platform => void handleGenerateCloudProfile(platform)
+                : undefined
+            }
+            onRefreshTemplates={
+              state.account && window.vanta?.listProfileTemplates
+                ? () => void refreshCloudTemplates(true)
+                : undefined
+            }
           />
         )}
 
@@ -830,6 +975,11 @@ export function App() {
             profiles={allProfiles}
             busy={busy}
             onVerifyAuth={handleVerifyAuthForExtensions}
+            onSessionExpired={() => {
+              setState(signedOut);
+              setBookmarkNodes(null);
+              setCloudTemplates([]);
+            }}
             onLogin={() => setPage("account")}
             onNotify={notify}
           />

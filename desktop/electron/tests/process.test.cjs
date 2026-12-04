@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { profileId, cloudRequest, decodeReply, runtimeRequest } = require("../../dist-electron/protocol");
+const { profileId, cloudRequest, decodeDiagnosticsReply, decodeReply, runtimeRequest } = require("../../dist-electron/protocol");
 const { decodeDaemonReply } = require("../../dist-electron/daemon");
 const { randomUUID } = require("node:crypto");
 const id = randomUUID();
@@ -8,6 +8,8 @@ const state = { account: null, profiles: [], sync: null };
 const activeState = { account: randomUUID(), profiles: [], sync: null, authStatus: "active" };
 const crxId = "ab".repeat(16);
 const sha256 = "ef".repeat(32);
+const diagnostics = { pathSummary: `diagnostics/vanta-diagnostics-${id.replaceAll("-", "")}.zip`,
+  includedReports: 2, filteredReports: 1 };
 
 test("process commands accept a canonical local profile identifier", () => {
   assert.equal(profileId(id.toUpperCase()), id);
@@ -139,6 +141,19 @@ test("cloud reply projections drop proxy credentials, tokens, raw paths and sign
   assert.throws(() => decodeDaemonReply({ ...reply, data: undefined }, { method: "getBookmarkTree" }));
 });
 
+test("diagnostics exposes only a generated relative ZIP location and bounded report counts", () => {
+  const reply = { ok: true, state: activeState, diagnostics: { ...diagnostics,
+    source: "/path/to/private/Crashpad", dump: "opaque", token: "fixture-secret" } };
+  assert.deepEqual(decodeDiagnosticsReply(reply), { ok: true, diagnostics });
+  for (const pathSummary of ["/tmp/private.zip", "..\\private.zip", "diagnostics/../private.zip",
+    "diagnostics/vanta-diagnostics-private.zip", diagnostics.pathSummary + "\n"])
+    assert.throws(() => decodeDiagnosticsReply({ ...reply, diagnostics: { ...diagnostics, pathSummary } }));
+  for (const filteredReports of [undefined, -1, 1.5, "1", 999, 1001])
+    assert.throws(() => decodeDiagnosticsReply({ ...reply, diagnostics: { ...diagnostics, filteredReports } }));
+  assert.deepEqual(decodeDiagnosticsReply({ ok: false, error: "stale_workspace", details: "fixture-secret" }),
+    { ok: false, error: "stale_workspace" });
+});
+
 test("poll projects sync status only for authenticated accounts, retaining revision and initial choice", () => {
   const sync = { phase: "offline_pending", pending: 2, lastSuccessMs: null, awaitingInitialChoice: true };
   const event = { scopeId: "00000000-0000-0000-0000-000000000000", state: sync, revision: 3, awaitingInitialChoice: true };
@@ -167,6 +182,11 @@ test("preload exposes cloud calls and clears previous-account sync events on rev
   const [method, selection] = await api.resolveInitialBookmarks("merge", id);
   assert.equal(method, "vanta:resolveInitialBookmarks");
   assert.deepEqual({ ...selection }, { choice: "merge", profileId: id });
+  assert.deepEqual(await api.exportDiagnostics("/tmp/injected.zip"), ["vanta:exportDiagnostics"]);
+  ipcRenderer.invoke = async (...args) => args[0] === "vanta:getDesktopSettings"
+    ? { ok: true, settings: { workspace: id } } : args;
+  await api.getDesktopSettings();
+  assert.deepEqual(await api.exportDiagnostics(), ["vanta:exportDiagnostics", undefined, id]);
   const sync = { scopeId: id, state: { phase: "synced", pending: 0, lastSuccessMs: 1 }, revision: 1 };
   const auth = { account: activeState.account, authStatus: "active" };
   const revoked = { account: null, authStatus: "revoked" };
@@ -187,7 +207,7 @@ test("preload exposes cloud calls and clears previous-account sync events on rev
   assert.deepEqual(statuses, [[revoked]]);
 });
 
-test("main requires the trusted top frame and keeps extension selection native and account bound", async () => {
+test("main requires the trusted top frame and binds extension and diagnostics operations to the account epoch", async () => {
   const { EventEmitter } = require("node:events");
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
@@ -200,6 +220,7 @@ test("main requires the trusted top frame and keeps extension selection native a
   let pick;
   let win;
   let holdTree;
+  let holdDiagnostics;
   class BrowserWindow extends EventEmitter {
     constructor() {
       super();
@@ -222,11 +243,16 @@ test("main requires the trusted top frame and keeps extension selection native a
     if (request.method === "getBookmarkTree" && holdTree) await holdTree();
     return response;
   };
+  const exportDiagnostics = async (_directory, workspace) => {
+    calls.push({ method: "exportDiagnostics", workspace });
+    if (holdDiagnostics) await holdDiagnostics();
+    return { ok: true, diagnostics };
+  };
   const context = {
     __dirname: join(main, ".."), exports: {}, process,
     require: specifier => {
       if (specifier === "electron") return { app, BrowserWindow, dialog: { showOpenDialog: (...args) => pick(...args) }, ipcMain: { handle: (channel, fn) => commands.set(channel, fn) } };
-      if (specifier === "./daemon") return { callDaemon };
+      if (specifier === "./daemon") return { callDaemon, exportDiagnostics };
       return require(specifier === "./protocol" ? "../../dist-electron/protocol" : specifier);
     },
   };
@@ -235,6 +261,12 @@ test("main requires the trusted top frame and keeps extension selection native a
   const senderFrame = win.webContents.mainFrame;
   const upload = commands.get("vanta:uploadExtension");
   const tree = commands.get("vanta:getBookmarkTree");
+  const exportFromSettings = commands.get("vanta:exportDiagnostics");
+  assert.equal((await exportFromSettings({ senderFrame: { ...senderFrame } })).error, "unauthorized");
+  assert.equal((await exportFromSettings({ senderFrame }, { input: "/tmp/Crashpad" })).error, "invalid_argument");
+  assert.deepEqual(callsTo("exportDiagnostics"), []);
+  assert.deepEqual(await exportFromSettings({ senderFrame }, undefined, id), { ok: true, diagnostics });
+  assert.deepEqual(callsTo("exportDiagnostics"), [{ method: "exportDiagnostics", workspace: id }]);
   assert.equal((await tree({ senderFrame: { ...senderFrame } }, id)).error, "unauthorized");
   assert.equal((await tree({ senderFrame }, "../profile")).error, "invalid_argument");
   assert.equal((await upload({ senderFrame }, "/tmp/injected.crx")).error, "invalid_argument");
@@ -256,9 +288,15 @@ test("main requires the trusted top frame and keeps extension selection native a
   const started = new Promise(resolve => { holdTree = () => new Promise(done => { releaseTree = done; resolve(); }); });
   const stale = tree({ senderFrame }, id);
   await started;
+  let releaseDiagnostics;
+  const exporting = new Promise(resolve => { holdDiagnostics = () => new Promise(done => { releaseDiagnostics = done; resolve(); }); });
+  const staleExport = exportFromSettings({ senderFrame }, undefined, id);
+  await exporting;
   assert.equal((await commands.get("vanta:logout")({ senderFrame }, true)).ok, true);
   releaseTree();
+  releaseDiagnostics();
   assert.equal((await stale).error, "unauthorized");
+  assert.equal((await staleExport).error, "unauthorized");
 });
 
 test("settings validate grants and disclose a client credential only to its issuing request", () => {
