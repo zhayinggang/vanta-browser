@@ -160,6 +160,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v6
         with:
@@ -188,13 +189,18 @@ jobs:
             done
           } > "$notes"
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG already exists; keeping its notes."
+          # This job has no checkout, so every gh call must name the repository.
+          if gh release view -R "$REPO" "$RELEASE_TAG" --json body --jq .body > "$notes.body"; then
+            echo "Release $RELEASE_TAG already exists."
+            if [ ! -s "$notes.body" ]; then
+              echo "Its notes are empty; writing the package manifest."
+              gh release edit -R "$REPO" "$RELEASE_TAG" --notes-file "$notes"
+            fi
           else
-            gh release create "$RELEASE_TAG" --verify-tag --prerelease \
+            gh release create -R "$REPO" "$RELEASE_TAG" --verify-tag --prerelease \
               --title "Vexel $RELEASE_TAG" --notes-file "$notes"
           fi
 
-          gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
-          gh release view "$RELEASE_TAG" --json url,assets \
+          gh release upload -R "$REPO" "$RELEASE_TAG" "${packages[@]}" --clobber
+          gh release view -R "$REPO" "$RELEASE_TAG" --json url,assets \
             --jq '{url: .url, assets: [.assets[] | {name: .name, size: .size}]}'

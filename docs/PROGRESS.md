@@ -1318,3 +1318,15 @@ Android 的四项签名 Secrets 已配置。首次托管运行通过公开内核
 发现与遗留：`actions/download-artifact` 在受 allowlist 限制的仓库里可能因 `actions-artifact-client.js` 未放行而失败，属首次标签运行的首要观察点。一轮三端附件约 2 GB，按标签累积。本机 `shellcheck` 不可得，actionlint 因此未校验 `run` 的 shell 语义，改由上述抽取执行覆盖。桌面与补丁测试无需重复：`package.yml` 的桌面分支在运行 #7 的 macos 与 windows 作业里已实际执行 `pnpm --dir desktop test` 并通过，本轮改动不触碰桌面与 Python 源码，仅补跑 `python -m unittest discover -s chromium-patches/tests`（`CXX=cl CC=cl`）确认发布脚本无回归。
 
 下一个可领取任务：推送新标签以验证 `publish-release` 端到端产出 Release 附件，或 T-408 三端产物内容汇总复核。T-408 保持 `[/]`。
+
+## 2026-12-05 · T-408 修正 publish-release 的仓库定位
+
+标签 `v0.0.2` 的运行 #8 首轮只有 Android 失败：`Test the Android host` 在 Gradle 配置阶段解析 buildscript classpath 时命中 Maven Central 限流，`kotlin-stdlib:2.2.21`、`asm:9.9`、`httpmime:4.5.6`、`commons-io:2.16.1` 等均为 `Received status code 429 from server: Too Many Requests`，并附 `There are 47 more failures with identical causes.`。同一配置在约 30 分钟前的 `v0.0.1` 运行 #7 成功，Windows 与 macOS 在 #8 也成功，属 runner 出口速率限制而非代码问题；重跑失败作业后 Android 转绿。
+
+第二轮 `Attach packages to the tag Release` 开始执行但退出 1：`failed to run git: fatal: not a git repository (or any of the parent directories): .git`。原因是该作业没有 `actions/checkout`，工作目录不是 Git 仓库，`gh` 在没有显式仓库时回退调用 `git` 推断仓库上下文。修复为作业级 `REPO: ${{ github.repository }}`，四条 `gh release view/create/upload` 全部改为 `-R "$REPO"`，不引入 checkout。
+
+验证：`actionlint .github/workflows/package.yml` 退出 0。把 `run` 脚本按缩进从 YAML 抽出，对假产物树与桩 `gh`（缺 `-R` 时复现上述 `git` 报错）执行四条分支——Release 缺失时 `view` 失败后 `create --verify-tag --prerelease` 带清单建发布；Release 已存在且正文为空（当前的 `v0.0.1`、`v0.0.2` 就是手工创建的空正文预发布）时 `gh release edit --notes-file` 补写清单；正文非空时只上传附件、不覆盖人工说明；三条分支均继续 `gh release upload --clobber` 并回打 `url` 与附件列表，退出 0。无产物时输出 `This run produced no packages.` 并以 1 退出。桩日志确认四条 `gh` 命令都带 `-R zhayinggang/vanta-browser`。作业日志另有 `actions/download-artifact@v6` 被强制切到 Node.js 24 的弃用告警，不影响结果。
+
+遗留：该修复需新的提交与新标签才能生效——重跑 #8 仍按 `5e68190` 的旧工作流文件执行。`publish-release` 仍采用 `needs: package` 的默认全成功语义，任一端失败则该标签不产出附件；是否改为“成功几端挂几端”并在 Android 的 Gradle 步骤加退避重试，待用户决定。
+
+下一个可领取任务：推送新标签验证 `publish-release` 产出 Release 附件；T-408 保持 `[/]`。
