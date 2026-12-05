@@ -1304,3 +1304,17 @@ Android 的四项签名 Secrets 已配置。首次托管运行通过公开内核
 发现与遗留：`release/build.py` 的 `BRAND_ICONS` 只覆盖九个图标，不覆盖 `chrome/app/theme/chromium/BRANDING`，而 `kernel_inputs` 把 `BRANDING` 计入指纹，因此改动 `BRANDING` 会更换登记指纹却不改变已编内核实文件；本轮内核的 PE `ProductName` 仍为 `Chromium`（补丁 0005 只把品牌写进 UA 与 Client Hints，macOS 由 `package_desktop.py` 在打包层覆写 `CFBundleDisplayName`，Windows 无等价覆写点）。收口方案是把 `BRANDING` 纳入覆盖清单或从指纹剔除，随下一次内核重建验证。本机另受限于未签名内核的出站 UDP 拦截，安装包的真机首启验收仍待可放行环境。
 
 下一个可领取任务：Windows 安装包在放行环境的首启与内核身份验收，或 T-408 三端产物汇总复核。T-408 保持 `[/]`。
+
+## 2026-12-05 · T-408 标签产物挂到 Release 附件
+
+用户指出标签页看不到包。核实三方事实：标签 `v0.0.1` 指向 `8dcc9a9`，由它触发的 [运行 #7](https://github.com/zhayinggang/vanta-browser/actions/runs/47479907719) 事件为 `push`、结论成功，`select-kernels` 与 `Package vanta-macos-arm64`、`Package vanta-android-arm64`、`Package vanta-windows-x64` 四个作业全部成功，同轮三份 Artifacts 为 `vanta-macos-arm64` 766,691,187、`vanta-android-arm64` 558,113,160、`vanta-windows-x64` 729,108,053 字节；`releases/tags/v0.0.1` 返回 200，是预发布、名称与正文为空、`assets` 数量 0。原因在工作流本身：`package.yml` 只有 `actions/upload-artifact`，没有任何写 Release 的步骤，所以产物只存在于运行页的 Artifacts，需要登录态且受保留期限制。
+
+变更集中在 `.github/workflows/package.yml` 新增 `publish-release` 作业：`needs: package`，`if` 限定 `push` 事件且 `github.ref_type == 'tag'`，作业级 `permissions: contents: write`，用 `actions/download-artifact@v6` 按 `vanta-*` 拉取本轮产物到 `release-packages/<artifact>/`，以 `find -mindepth 2 -maxdepth 2 -type f` 收集，生成含大小与 SHA-256 的 Markdown 清单；Release 不存在时 `gh release create --verify-tag --prerelease` 带清单建发布，已存在则保留人工正文不覆盖，随后 `gh release upload --clobber` 上传全部文件并回打 `url` 与附件列表。同步更新 `README.md` 的标签打包说明、Actions 允许清单（新增 `actions/download-artifact`，并注明 `github-h/actions-artifact-client.js` 依赖在受限 allowlist 下会返回 `Resource not accessible by integration`）与存储累积提示，`docs/DEV_PLAN.md` 的 T-408 验收标准补入 Release 附件条款。
+
+关键决策：不用 `contains(toJSON(needs.package.results), 'success')` 做部分发布。`matrix` 由上游输出动态生成，actionlint 静态判定 `needs.package` 无 `results` 属性而报错，且半套附件更易误导；改为默认 `needs` 语义——三端同轮全部成功才写 Release，任一端失败则该标签不产出附件，运行页 Artifacts 仍可用于定位。
+
+验证：本机下载 `actionlint` v1.7.12 到 Git 忽略的 `.local/bin`，`actionlint .github/workflows/package.yml` 与不带参数的全仓检查均退出 0。把 `run` 脚本按缩进从 YAML 抽出，对假产物树与桩 `gh` 执行：六个文件全部按名排序收集，Release 缺失时依次调用 `view`→`create`→`upload --clobber`→`view --json`，Release 已存在时跳过 `create` 并打印保留正文的提示，空目录场景按预期输出 `This run produced no packages.` 并以 1 退出。清单表头与逐行摘要格式复核正确。真实标签的端到端验证仍需一次新的标签推送。
+
+发现与遗留：`actions/download-artifact` 在受 allowlist 限制的仓库里可能因 `actions-artifact-client.js` 未放行而失败，属首次标签运行的首要观察点。一轮三端附件约 2 GB，按标签累积。本机 `shellcheck` 不可得，actionlint 因此未校验 `run` 的 shell 语义，改由上述抽取执行覆盖。桌面与补丁测试无需重复：`package.yml` 的桌面分支在运行 #7 的 macos 与 windows 作业里已实际执行 `pnpm --dir desktop test` 并通过，本轮改动不触碰桌面与 Python 源码，仅补跑 `python -m unittest discover -s chromium-patches/tests`（`CXX=cl CC=cl`）确认发布脚本无回归。
+
+下一个可领取任务：推送新标签以验证 `publish-release` 端到端产出 Release 附件，或 T-408 三端产物内容汇总复核。T-408 保持 `[/]`。

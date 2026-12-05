@@ -27,7 +27,7 @@ pnpm dev
 
 ## Git 标签打包
 
-`Package Vexel` 在推送新 Git 标签时打包，也可以在 **Actions → Package Vexel → Run workflow** 选择平台手动运行。构建成功后在对应运行的 **Artifacts** 下载安装包。
+`Package Vexel` 在推送新 Git 标签时打包，也可以在 **Actions → Package Vexel → Run workflow** 选择平台手动运行。构建成功后在对应运行的 **Artifacts** 下载安装包；标签运行结束后还会把同一批安装包作为该标签 Release 的附件公开提供，并附大小与 SHA-256 清单。手动运行只产出 Artifacts，不写 Release。
 
 | 平台 | 包和启动方式 |
 | --- | --- |
@@ -39,7 +39,8 @@ pnpm dev
 
 - 内核更新时，在对应原生环境按[内核构建指南](docs/design/chromium-patch-guide.md#同步应用和升级)准备固定源码，运行 `python3 chromium-patches/release/build.py <平台> --src <Chromium-src>`。可沿用 `src/out/vanta-release` 进行增量编译。用 `python3 chromium-patches/release/kernel_artifact.py pack <平台> --chromium-out <内核输出目录> --bundle .local/kernels/<新目录>` 在 Git 忽略的目录生成运行时归档和 JSON 清单。公开上传前检查归档内容和编译路径，排除签名密钥、用户数据和调试日志。
 - 把 `chromium.tar.gz` 和 `manifest.json` 作为新标签的 Release 附件上传，文件名分别用 `chromium-<平台>-<架构>.tar.gz` 和 `chromium-<平台>-<架构>.json`。平台和架构分别为 `windows-x64`、`macos-arm64`、`android-arm64`。把标签和归档 SHA-256 写入发布目录，并用 `python3 chromium-patches/release/kernel_release.py inputs <平台>` 取得核对后的输入指纹。采用新标签更新内核附件，应用和 SDK 自身的改动可沿用原有内核。
-- 托管打包任务配置 Python、Node.js、pnpm 和 Rust，在 Windows 上使用镜像中的 Inno Setup，在 Linux 上配置 JDK 17、Android SDK、Build Tools 和 NDK。若仓库限制可用 Actions，允许该工作流引用的 `actions/checkout`、`actions/setup-python`、`actions/setup-node` 和 `actions/upload-artifact`。
+- 托管打包任务配置 Python、Node.js、pnpm 和 Rust，在 Windows 上使用镜像中的 Inno Setup，在 Linux 上配置 JDK 17、Android SDK、Build Tools 和 NDK。若仓库限制可用 Actions，允许该工作流引用的 `actions/checkout`、`actions/setup-python`、`actions/setup-node`、`actions/upload-artifact` 和 `actions/download-artifact`。Release 附件由 `publish-release` 作业用 Runner 自带的 `gh` 与 `GITHUB_TOKEN` 上传，该作业只需 `contents: write`；仓库若限制 Actions 可用范围，还需允许 `github-h` 的 `actions-artifact-client.js` 依赖，否则下载产物会返回 `Resource not accessible by integration`。
+- Release 附件按标签累积，一轮三端约 2 GB，受仓库存储与带宽软限制约束。仓库 Settings → Actions → General 的「保留期」不影响 Release，只影响 Artifacts；不再需要的历史标签请用 `gh release delete <标签> --cleanup-tag` 或手工删除附件。
 - 在 GitHub Actions 仓库 Secrets 中配置 `VANTA_ANDROID_RELEASE_KEYSTORE_BASE64`（发布 keystore 的 Base64 内容）、`VANTA_ANDROID_RELEASE_KEY_ALIAS`、`VANTA_ANDROID_RELEASE_STORE_PASSWORD` 和 `VANTA_ANDROID_RELEASE_KEY_PASSWORD`。只有托管 Linux 签名步骤读取这些值。Android 宿主 `versionCode` 取该工作流运行编号，覆盖升级需沿用同一个签名证书。
 
 Windows、macOS 产物用于试用，Windows 正式代码签名和 macOS Developer ID 签名、公证见 [T-406](docs/DEV_PLAN.md#phase-4--桌面-chromium-patch-队列)。
