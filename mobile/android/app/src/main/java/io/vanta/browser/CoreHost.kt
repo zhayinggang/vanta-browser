@@ -107,7 +107,7 @@ internal class WindowBinding(
 
 internal interface ProfileWindow {
     suspend fun attach(binding: WindowBinding): Boolean
-    suspend fun detach(generation: Long)
+    suspend fun detach(generation: Long, allowBootstrap: Boolean = false)
     fun launch() = Unit
     fun openLink(address: String) { throw SdkException.Unavailable() }
 }
@@ -123,7 +123,7 @@ internal class SingleWindow : ProfileWindow {
         return true
     }
 
-    override suspend fun detach(generation: Long) {
+    override suspend fun detach(generation: Long, allowBootstrap: Boolean) {
         if (active?.generation == generation) active = null
     }
 }
@@ -269,7 +269,7 @@ internal class CoreHost(
         val profileId = canonicalUUID(id)
         val generation = invalidateWindow()
         bindBookmarks(connected, BookmarkBar.ACCOUNT_SCOPE)
-        retireWindow()
+        retireWindow(allowBootstrap = true)
         if (!currentProfile(connected, session, generation)) return@withContext false
         val runtime = try {
             connected.sdk.getProfile(profileId)
@@ -421,15 +421,15 @@ internal class CoreHost(
         return generation
     }
 
-    private suspend fun retireWindow() = withContext(NonCancellable) {
+    private suspend fun retireWindow(allowBootstrap: Boolean = false) = withContext(NonCancellable) {
         windowLock.withLock {
             val retired = browserGeneration
-            if (retired != null && retired != profileGeneration) clearWindowLocked(retired)
+            if (retired != null && retired != profileGeneration) clearWindowLocked(retired, allowBootstrap)
         }
     }
 
-    private suspend fun clearWindowLocked(generation: Long) = withContext(NonCancellable) {
-        withContext(io) { window.detach(generation) }
+    private suspend fun clearWindowLocked(generation: Long, allowBootstrap: Boolean = false) = withContext(NonCancellable) {
+        withContext(io) { window.detach(generation, allowBootstrap) }
         browserGeneration = null
     }
 

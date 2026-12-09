@@ -37,9 +37,9 @@ INDEX_DIFF = ("diff", "--cached", "--no-ext-diff", "--binary", "HEAD")
 
 
 @contextmanager
-def patched_checkout(src):
+def patched_checkout(src, platform=None):
     require_pin(src)
-    diff = queue_diff(src, "HEAD", list(patches(QUEUE)))
+    diff = queue_diff(src, "HEAD", list(patches(QUEUE, platform)))
     if not diff:
         raise ValueError("The Vanta patch queue did not change Chromium")
 
@@ -84,7 +84,7 @@ def build(src, platform):
     if not gn or not autoninja:
         raise ValueError("Add depot_tools (gn and autoninja) to the runner PATH")
 
-    with patched_checkout(src), brand_overlay(src):
+    with patched_checkout(src, platform), brand_overlay(src):
         out = src / OUT
         out.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PATCH_ROOT / "gn" / platform / "args.gn", out / "args.gn")

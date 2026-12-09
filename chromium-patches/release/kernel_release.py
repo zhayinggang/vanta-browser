@@ -19,7 +19,7 @@ PLATFORMS = {
 
 def kernel_inputs(platform):
     digest = hashlib.sha256(b"vanta-kernel-inputs-v1\0")
-    files = [PATCH_ROOT / "upstream-revision", PATCH_ROOT / f"gn/{platform}/args.gn", *patches(QUEUE)]
+    files = [PATCH_ROOT / "upstream-revision", PATCH_ROOT / f"gn/{platform}/args.gn", *patches(QUEUE, platform)]
     for path in files:
         digest.update(path.relative_to(PATCH_ROOT).as_posix().encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())

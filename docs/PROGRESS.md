@@ -1330,3 +1330,11 @@ Android 的四项签名 Secrets 已配置。首次托管运行通过公开内核
 遗留：该修复需新的提交与新标签才能生效——重跑 #8 仍按 `5e68190` 的旧工作流文件执行。`publish-release` 仍采用 `needs: package` 的默认全成功语义，任一端失败则该标签不产出附件；是否改为“成功几端挂几端”并在 Android 的 Gradle 步骤加退避重试，待用户决定。
 
 下一个可领取任务：推送新标签验证 `publish-release` 产出 Release 附件；T-408 保持 `[/]`。
+
+## 2026-12-05 · T-501 恢复停止状态的 Android 内核
+
+宿主选择环境时，先核验内核签名和受保护的内容提供器。处于停止状态或提供器尚未就绪时，通过新的同签名无界面 Activity 启动内核控制进程，再由原 Binder 接口交接环境。确认激活后才打开浏览器。切换环境可唤醒内核以撤销旧环境，登出和会话失效沿用现有清理路径。
+
+Android 专用补丁在 VM2 固定 Chromium 提交的热树上通过 `autoninja -C out/vanta-android-arm64 -j8 chrome_public_apk`（437 步）。本机按完整 APK 的 SHA-256 核对传输结果，并用现有发布证书签名宿主 APK（`versionCode=6`）、内核 APK 和宿主 AAB。两份 APK 与 AAB 的证书指纹一致。`make test-patches` 在 Python 3.12 下通过 29/29，Android `:app:testDebugUnitTest :app:assembleDebugAndroidTest` 通过，JVM 单测 27/27。验证了 Android 补丁只改变 Android 构建输入指纹。
+
+iQOO Z9 Turbo+ 的 Android 15 ARM64 真机使用临时用户和隔离 HTTPS 测试账号。新安装时设备记录 `notLaunched=true`，宿主选择环境得到激活回执，Chromium 进入首次启动页。强制停止后系统记录旧浏览器与控制进程退出，同签启动 Activity 运行，新浏览器进程进入首次启动页。两项启动均有真机事件。补跑时系统拒绝临时仪器 APK 的安装权限，第二项以已采集的系统事件核验。临时用户与服务已清理，机主用户已从设备端核对两份新版 APK 的摘要。

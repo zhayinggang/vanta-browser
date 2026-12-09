@@ -17,10 +17,12 @@ class ChromiumProfileWindowDeviceTest {
     @Test
     fun activationSendsSecretsOnlyInItsBinderBundle() = runBlocking {
         val calls = mutableListOf<Pair<String, Bundle>>()
+        val bootstrapRequests = mutableListOf<Boolean>()
         var launches = 0
         val wire = object : ChromiumTransport {
-            override fun call(method: String, parameters: Bundle): Boolean {
+            override suspend fun call(method: String, parameters: Bundle, allowBootstrap: Boolean): Boolean {
                 calls.add(method to Bundle(parameters))
+                bootstrapRequests.add(allowBootstrap)
                 return true
             }
             override fun launch() { launches++ }
@@ -63,15 +65,16 @@ class ChromiumProfileWindowDeviceTest {
 
         assertTrue(state.attach(WindowBinding(5, scope, profileId, directory, "{}", null)))
         assertEquals(setOf("hostEpoch", "generation", "scope"), calls.last().second.keySet())
+        state.detach(5, allowBootstrap = true)
+        assertEquals(listOf(true, false, true, true), bootstrapRequests)
     }
 
     @Test
-    fun realPackageWithoutProtectedAuthorityCannotReceiveOrLaunch() {
+    fun realPackageWithoutProtectedAuthorityCannotReceiveOrLaunch() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wire = AndroidChromiumTransport(context, context.packageName)
-        assertThrows(SdkException.Unavailable::class.java) {
-            wire.call("activate", Bundle())
-        }
+        val error = runCatching { wire.call("activate", Bundle(), allowBootstrap = true) }.exceptionOrNull()
+        assertTrue(error is SdkException.Unavailable)
         assertThrows(SdkException.Unavailable::class.java) { wire.launch() }
     }
 }

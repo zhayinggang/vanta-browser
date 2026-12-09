@@ -37,8 +37,11 @@ def require_clean_root(src):
         raise ValueError("Checkout contains local changes; use a clean checkout")
 
 
-def patches(queue):
-    for layer in LAYERS:
+def patches(queue, platform=None):
+    layers = LAYERS
+    if platform in (None, "android") and (queue / "android").is_dir():
+        layers += ("android",)
+    for layer in layers:
         directory = queue / layer
         for name in (directory / "series").read_text().splitlines():
             name = name.strip()
@@ -59,9 +62,9 @@ def queue_diff(src, base, series):
         return git(src, "diff", "--cached", "--no-ext-diff", "--binary", base, env=env)
 
 
-def apply(src, check_only, queue=QUEUE):
+def apply(src, check_only, queue=QUEUE, platform=None):
     require_clean_root(src)
-    series = list(patches(queue))
+    series = list(patches(queue, platform))
     if not series:
         raise ValueError("Empty patch queue")
     base = git(src, "rev-parse", "HEAD").decode().strip()
@@ -79,10 +82,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("src", type=Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--platform", choices=("android", "macos", "windows"))
     args = parser.parse_args()
     try:
         require_pin(args.src)
-        apply(args.src.resolve(), args.check)
+        apply(args.src.resolve(), args.check, platform=args.platform)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", None)
         parser.exit(1, os.fsdecode(detail) if detail else f"{exc}\n")

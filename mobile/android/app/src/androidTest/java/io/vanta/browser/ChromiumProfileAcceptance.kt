@@ -72,9 +72,9 @@ class ChromiumProfileAcceptance {
         val lease = context.getSharedPreferences("chromium-acceptance-lease", Context.MODE_PRIVATE)
         val endpoint = AndroidChromiumTransport(context, "org.chromium.chrome.vantaaccept")
         val transport = object : ChromiumTransport {
-            override fun call(method: String, parameters: Bundle): Boolean {
+            override suspend fun call(method: String, parameters: Bundle, allowBootstrap: Boolean): Boolean {
                 reportStage("binder_${method}_started")
-                return endpoint.call(method, parameters).also { accepted ->
+                return endpoint.call(method, parameters, allowBootstrap).also { accepted ->
                     reportStage(if (accepted) "binder_${method}_accepted" else "binder_${method}_rejected")
                 }
             }

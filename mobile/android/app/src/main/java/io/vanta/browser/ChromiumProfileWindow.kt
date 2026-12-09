@@ -1,7 +1,10 @@
 package io.vanta.browser
 
+import android.content.ComponentName
+import android.content.ContentProviderClient
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.net.Uri
@@ -9,10 +12,14 @@ import android.os.Bundle
 import android.os.RemoteException
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import uniffi.vanta_core.SdkException
 
 internal interface ChromiumTransport {
-    fun call(method: String, parameters: Bundle): Boolean
+    suspend fun call(method: String, parameters: Bundle, allowBootstrap: Boolean = false): Boolean
     fun launch()
     fun openLink(address: String) { throw SdkException.Unavailable() }
 }
@@ -31,10 +38,10 @@ internal class ChromiumProfileWindow(
                 proxy.username?.let { putString("proxyUsername", it) }
                 proxy.password?.let { putString("proxyPassword", it) }
             }
-        })
+        }, allowBootstrap = true)
 
-    override suspend fun detach(generation: Long) {
-        transport.call("deactivate", request(generation))
+    override suspend fun detach(generation: Long, allowBootstrap: Boolean) {
+        transport.call("deactivate", request(generation), allowBootstrap)
     }
 
     override fun launch() = transport.launch()
@@ -54,16 +61,50 @@ internal class AndroidChromiumTransport(
     private val authority = "$browserPackage.vanta.profile"
     private val uri = Uri.parse("content://$authority")
 
-    override fun call(method: String, parameters: Bundle): Boolean = checked {
-        requireTrustedProvider()
-        val resolver = app.contentResolver
-        val provider = resolver.acquireUnstableContentProviderClient(uri) ?: throw SdkException.Unavailable()
-        provider.use {
-            // Pin a provider connection before sending proxy credentials.
+    override suspend fun call(method: String, parameters: Bundle, allowBootstrap: Boolean): Boolean {
+        val provider = checked {
             requireTrustedProvider()
-            val reply = provider.call(method, null, parameters) ?: throw SdkException.Unavailable()
-            reply.getBoolean("accepted", false)
+            if (allowBootstrap && isStopped()) null else acquireProvider()
+        } ?: (if (allowBootstrap) bootstrapProvider() else null) ?: throw SdkException.Unavailable()
+
+        return checked {
+            provider.use {
+                currentCoroutineContext().ensureActive()
+                // Pin a provider connection before sending proxy credentials.
+                requireTrustedProvider()
+                val reply = it.call(method, null, parameters) ?: throw SdkException.Unavailable()
+                reply.getBoolean("accepted", false)
+            }
         }
+    }
+
+    private fun acquireProvider(): ContentProviderClient? =
+        app.contentResolver.acquireUnstableContentProviderClient(uri)
+
+    private fun isStopped(): Boolean =
+        app.packageManager.getApplicationInfo(browserPackage, 0).flags and ApplicationInfo.FLAG_STOPPED != 0
+
+    private suspend fun bootstrapProvider(): ContentProviderClient? {
+        currentCoroutineContext().ensureActive()
+        checked {
+            requireTrustedProvider()
+            val component = ComponentName(browserPackage, BOOTSTRAP_ACTIVITY)
+            val activity = app.packageManager.getActivityInfo(component, 0)
+            if (!activity.exported || activity.permission != PERMISSION) throw SdkException.Unavailable()
+            // Start just the signed control process before opening any browsing profile.
+            app.startActivity(Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        repeat(BOOTSTRAP_ATTEMPTS) {
+            delay(BOOTSTRAP_INTERVAL_MS)
+            val provider = checked {
+                if (isStopped()) null else {
+                    requireTrustedProvider()
+                    acquireProvider()
+                }
+            }
+            if (provider != null) return provider
+        }
+        return null
     }
 
     override fun launch() = checked {
@@ -100,6 +141,8 @@ internal class AndroidChromiumTransport(
 
     private inline fun <T> checked(operation: () -> T): T = try {
         operation()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (_: RuntimeException) {
         throw SdkException.Unavailable()
     } catch (_: RemoteException) {
@@ -110,5 +153,8 @@ internal class AndroidChromiumTransport(
 
     private companion object {
         const val PERMISSION = "io.vanta.browser.permission.CHROMIUM_CONTROL"
+        const val BOOTSTRAP_ACTIVITY = "org.chromium.chrome.browser.base.VantaAndroidProfileControl\$BootstrapActivity"
+        const val BOOTSTRAP_ATTEMPTS = 40
+        const val BOOTSTRAP_INTERVAL_MS = 100L
     }
 }

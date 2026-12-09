@@ -129,6 +129,23 @@ class CoreHostTest {
         fixture.host.disconnect()
     }
 
+    @Test fun profileSelectionCanWakeTheKernelToRetireAStoppedWindow() = runTest {
+        val fixture = Fixture(this)
+        val sdk = fixture.signedIn()
+        sdk.profiles[A] = profile(A, null)
+        sdk.profiles[B] = profile(B, null)
+        assertTrue(fixture.host.selectProfile(A))
+        val first = requireNotNull(fixture.window.active).generation
+
+        assertTrue(fixture.host.selectProfile(B))
+        val second = requireNotNull(fixture.window.active).generation
+        fixture.host.logout()
+
+        assertEquals(listOf(first, second), fixture.window.detached)
+        assertEquals(listOf(first), fixture.window.bootstrapRetirements)
+        fixture.host.disconnect()
+    }
+
     @Test fun revocationWhileWindowActivationIsPendingCleansItsGenerationBeforeLaunch() = runTest {
         val fixture = Fixture(this)
         val sdk = fixture.signedIn()
@@ -290,6 +307,7 @@ class CoreHostTest {
         var launches = 0
         val attachments = mutableListOf<String>()
         val detached = mutableListOf<Long>()
+        val bootstrapRetirements = mutableListOf<Long>()
         override suspend fun attach(binding: WindowBinding): Boolean {
             attemptedGeneration = binding.generation
             beforeAccept()
@@ -299,8 +317,9 @@ class CoreHostTest {
             attachments.add(binding.profileId)
             return true
         }
-        override suspend fun detach(generation: Long) {
+        override suspend fun detach(generation: Long, allowBootstrap: Boolean) {
             detached.add(generation)
+            if (allowBootstrap) bootstrapRetirements.add(generation)
             if (active?.generation == generation) active = null
         }
         override fun launch() {

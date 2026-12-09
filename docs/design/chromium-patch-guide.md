@@ -36,6 +36,7 @@ Daemon 以当前用户权限维护每个 profile_id 唯一私有 user-data-dir �
 
 ## Android 的生命周期与 JNI
 
+- Android 内核构建在三层补丁队列之后追加 `patches/android/series`。用户在宿主选择环境时，宿主可通过同签名保护的无界面 Activity 启动处于停止状态的内核控制进程。宿主收到原 Binder 接口的激活回执后才打开浏览器界面。
 - App 主进程在创建目标 Profile 后初始化 ExtensionSystem、ExtensionRegistry、ExtensionPrefs。Profile 目录独立承载 Extensions、chrome.storage、Cookie 与 worker 缓存。切换先停止旧订阅并冻结上下文，待新模型就绪再发布 active generation。前台订阅 WSS，切后台释放长连接。
 - Kotlin/Java 在 UI 线程监听 TabModel/TabModelList。JNI 传 `profile_id, generation, tab_id, request_id` 值，避免将 Java Tab 下标或裸 WebContents 指针当稳定 ID。Native 端将 tabs.query/create/remove/update 和活动窗口关联到当前 Profile。只回传有权限的字段。导航、选择、关闭回调按稳定 ID 发事件，销毁/切环境时解绑，过时代数返回上下文已失效。
 - chrome.action 图标列表经 JNI 分发到工具栏菜单。点选时由当前 Profile 的注册表解析扩展声明的 popup URL 并校验来源和启用状态。在 BottomSheetDialog 或独立 Tab 中托管该 Profile 的扩展 WebContents。关闭、Activity 重建、扩展卸载或 Profile 切换时释放 observer 与 JNI 引用。Popup 的权限、点击激活与 activeTab 生命周期遵循扩展运行时。

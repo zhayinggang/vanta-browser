@@ -38,6 +38,20 @@ class KernelReleaseTest(unittest.TestCase):
 
         self.assertEqual(fingerprints(lf), fingerprints(lf.replace(b"\n", b"\r\n")))
 
+    def test_android_startup_patch_changes_only_android_inputs(self):
+        startup = kernel_release.QUEUE / "android/0001-stopped-package-bootstrap.patch"
+        read_bytes = Path.read_bytes
+        original = {platform: kernel_release.kernel_inputs(platform) for platform in kernel_release.PLATFORMS}
+
+        def read_updated_patch(path):
+            content = read_bytes(path)
+            return content + b"\n" if path == startup else content
+
+        with patch.object(Path, "read_bytes", read_updated_patch):
+            self.assertNotEqual(original["android"], kernel_release.kernel_inputs("android"))
+            self.assertEqual(original["windows"], kernel_release.kernel_inputs("windows"))
+            self.assertEqual(original["macos"], kernel_release.kernel_inputs("macos"))
+
     def test_all_packages_only_registered_platforms(self):
         selection = kernel_release.matrix(self.catalog, "all")["include"]
         self.assertEqual(len(selection), 1)

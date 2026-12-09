@@ -1,0 +1,47 @@
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 4cc90d8..d0f1343 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1457,6 +1457,14 @@
+           android:permission="io.vanta.browser.permission.CHROMIUM_CONTROL"
+           android:process=":vanta_profile_control" />
+ 
++      <activity android:name="org.chromium.chrome.browser.base.VantaAndroidProfileControl$BootstrapActivity"
++          android:exported="true"
++          android:permission="io.vanta.browser.permission.CHROMIUM_CONTROL"
++          android:process=":vanta_profile_control"
++          android:taskAffinity=""
++          android:excludeFromRecents="true"
++          android:theme="@android:style/Theme.NoDisplay" />
++
+       <provider android:name="org.chromium.chrome.browser.util.ChromeFileProvider"
+           android:authorities="{{ manifest_package }}.FileProvider"
+           android:exported="false"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+index 0eb8c12..28affb4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/VantaAndroidProfileControl.java
+@@ -4,6 +4,7 @@
+ 
+ package org.chromium.chrome.browser.base;
+ 
++import android.app.Activity;
+ import android.content.BroadcastReceiver;
+ import android.content.ContentProvider;
+ import android.content.ContentValues;
+@@ -108,6 +109,15 @@
+         }
+     }
+ 
++    /** Starts the profile control process without starting the browser. */
++    public static final class BootstrapActivity extends Activity {
++        @Override
++        protected void onCreate(@Nullable Bundle savedInstanceState) {
++            super.onCreate(savedInstanceState);
++            finish();
++        }
++    }
++
+     @Override
+     public boolean onCreate() {
+         return true;
